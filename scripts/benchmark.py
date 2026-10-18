@@ -24,9 +24,11 @@ or with the real pending JD's.
 
 import csv
 import datetime
+import html
 import json
 import os
 import re
+import shutil
 import statistics
 import time
 import traceback
@@ -407,3 +409,82 @@ def summarize(rows: list[dict]) -> list[dict]:
                 )
         out.append(summary)
     return out
+
+
+# --- gold resumes ------------------------------------------------------
+
+_SIZE_PAREN_RE = re.compile(r"\s*\(~?[^()]*\b(?:employees|revenue)\b[^()]*\)")
+
+
+def _html_text(fragment: str) -> str:
+    text = re.sub(r"<[^>]+>", "", fragment or "")
+    return " ".join(html.unescape(text).split())
+
+
+def _div(page: str, cls: str) -> str:
+    m = re.search(rf'class="{cls}"[^>]*>(.*?)</div>', page, re.S)
+    return m.group(1) if m else ""
+
+
+def gold_resume_data(page: str) -> dict:
+    """The resume JSON a gold resume's HTML encodes -- the fields the checks
+    read (tagline, Summary, Why, roles and bullets, Skills). Gold resumes
+    were written by hand as HTML, so this is the only way the same checks
+    can score them."""
+    # The stylesheet's comments quote example markup (a skill-item "…").
+    page = re.sub(r"<style.*?</style>|<!--.*?-->", "", page, flags=re.S)
+    jobs = []
+    for block in re.findall(r'<div class="job">(.*?)</ul>', page, re.S):
+        meta = _html_text(_div(block, "job-meta")).split(" | ")
+        jobs.append(
+            {
+                "title": _html_text(_div(block, "job-title")),
+                "company": _SIZE_PAREN_RE.sub("", meta[0]).strip(),
+                "period": meta[-1] if len(meta) > 1 else "",
+                "achievements": [
+                    _html_text(li) for li in re.findall(r"<li>(.*?)</li>", block, re.S)
+                ],
+            }
+        )
+    skills = [
+        html.unescape(re.sub(r"</?strong>", "**", item))
+        for item in re.findall(r'class="skill-item">(.*?)</span>', page, re.S)
+    ]
+    return {
+        "TAGLINE": _html_text(_div(page, "header-tagline")),
+        "SUMMARY_TEXT": html.unescape(_div(page, "summary-text").strip()),
+        "WHY_TEXT": html.unescape(_div(page, "why-text").strip()),
+        "EXPERIENCE": jobs,
+        "SKILLS": [re.sub(r"<[^>]+>", "", s).strip() for s in skills],
+    }
+
+
+def import_gold(label: str = "gold") -> int:
+    """Lays each manifest gold resume out as a finished run under
+    runs/<label>/ so score() treats it exactly like a pipeline build.
+    Returns how many were imported."""
+    count = 0
+    for entry in manifest():
+        gold = entry.get("gold")
+        gold_dir = os.path.join(profile_paths.benchmark_dir(), gold) if gold else ""
+        page_path = _find(gold_dir, "_Resume.html") if os.path.isdir(gold_dir) else None
+        if not page_path:
+            continue
+        out_dir = _run_dir(label, entry["id"], 1)
+        os.makedirs(out_dir, exist_ok=True)
+        with open(page_path, encoding="utf-8") as f:
+            resume_data = gold_resume_data(f.read())
+        stem = os.path.basename(page_path)[: -len(".html")]
+        with open(os.path.join(out_dir, f"{stem}.json"), "w", encoding="utf-8") as f:
+            json.dump(resume_data, f, indent=2, ensure_ascii=False)
+        pdf = page_path[: -len(".html")] + ".pdf"
+        if os.path.exists(pdf):
+            shutil.copy2(pdf, out_dir)
+        shutil.copy2(
+            os.path.join(profile_paths.benchmark_dir(), entry["jd"]),
+            os.path.join(out_dir, "jd.json"),
+        )
+        with open(os.path.join(out_dir, "result.json"), "w", encoding="utf-8") as f:
+            json.dump({"ok": True, "seconds": None, "gold": gold}, f)
+        count += 1
+    return count

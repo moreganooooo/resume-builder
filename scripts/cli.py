@@ -837,6 +837,16 @@ def bench_score_cmd(label):
     _print_bench_summary(benchmark, label)
 
 
+@bench_group.command(name="gold")
+def bench_gold_cmd():
+    """Scores the gold resumes with the same checks, as runs/gold/."""
+    import benchmark
+
+    count = benchmark.import_gold()
+    cli_art.console.print(f"Imported {count} gold resume(s).", soft_wrap=True)
+    _print_bench_summary(benchmark, "gold")
+
+
 def _print_bench_summary(benchmark, label):
     from rich.table import Table
 

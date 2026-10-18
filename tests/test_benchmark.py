@@ -84,5 +84,29 @@ class BenchmarkRunTest(unittest.TestCase):
         )
 
 
+class GoldResumeDataTest(unittest.TestCase):
+    PAGE = (
+        '<style>/* <span class="skill-item">…</span> */</style>'
+        '<div class="header-tagline">WRITER <span class="tagline-sep">|</span> CONTENT</div>'
+        '<div class="summary-text"><strong>Writer who edits.</strong> More.</div>'
+        '<div class="job"><div class="job-title">Lead</div>'
+        '<div class="job-meta">Treering Yearbooks (~120 employees; $17M+ revenue) '
+        '<span class="sep">|</span> Remote <span class="sep">|</span> 08/2016 – 08/2024</div>'
+        "<ul><li>Wrote 129 sequences</li><li>Ran A&amp;B tests</li></ul></div>"
+        '<span class="skill-item"><strong>Writing:</strong> Copy, Editing</span>'
+    )
+
+    def test_reads_the_fields_the_checks_use(self):
+        data = benchmark.gold_resume_data(self.PAGE)
+        self.assertEqual(data["TAGLINE"], "WRITER | CONTENT")
+        self.assertIn("<strong>Writer who edits.</strong>", data["SUMMARY_TEXT"])
+        (job,) = data["EXPERIENCE"]
+        self.assertEqual(job["company"], "Treering Yearbooks")
+        self.assertEqual(job["period"], "08/2016 – 08/2024")
+        self.assertEqual(job["achievements"], ["Wrote 129 sequences", "Ran A&B tests"])
+        # The stylesheet comment's example skill-item is not a skill.
+        self.assertEqual(data["SKILLS"], ["**Writing:** Copy, Editing"])
+
+
 if __name__ == "__main__":
     unittest.main()
