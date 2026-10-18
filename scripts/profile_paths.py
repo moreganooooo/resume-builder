@@ -605,6 +605,13 @@ def data_dir(profile: str | None = None) -> str:
     return os.path.join(DATA_ROOT, profile or active_profile())
 
 
+def benchmark_dir(profile: str | None = None) -> str:
+    """The Phase 0 benchmark (frozen JD copies, gold resumes, run outputs)
+    -- under data/<profile>/ so it syncs with the profile and stays out of
+    jds/, where a batch run would pick the JDs up."""
+    return os.path.join(data_dir(profile), "benchmark")
+
+
 def applications_md_path(profile: str | None = None) -> str:
     return os.path.join(data_dir(profile), "applications.md")
 

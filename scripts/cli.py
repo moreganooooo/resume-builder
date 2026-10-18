@@ -808,6 +808,63 @@ def reconcile_cmd(apply: bool, profile: str | None):
         )
 
 
+@cli.group(name="bench")
+def bench_group():
+    """Phase 0 benchmark: build the fixed benchmark JDs and score them."""
+
+
+@bench_group.command(name="run")
+@click.argument("label")
+@click.option("--runs", default=3, show_default=True, help="Builds per JD")
+@click.option(
+    "--jd", "only", multiple=True, help="Only this benchmark JD id (repeatable)"
+)
+def bench_run_cmd(label, runs, only):
+    """Builds every benchmark JD RUNS times into runs/LABEL/, then scores
+    them. Re-running the same LABEL resumes, skipping finished runs."""
+    import benchmark
+
+    benchmark.run(label, runs=runs, only=list(only) or None)
+    _print_bench_summary(benchmark, label)
+
+
+@bench_group.command(name="score")
+@click.argument("label")
+def bench_score_cmd(label):
+    """Re-scores the finished runs under runs/LABEL/ (no API calls)."""
+    import benchmark
+
+    _print_bench_summary(benchmark, label)
+
+
+def _print_bench_summary(benchmark, label):
+    from rich.table import Table
+
+    rows = benchmark.summarize(benchmark.score(label))
+    columns = {
+        "jd": "JD",
+        "ok": "OK",
+        "pages": "Pages",
+        "fatal_violations": "Fatal",
+        "soft_violations": "Soft",
+        "never_claim_hits": "Never-claim",
+        "pdf_text_issues": "PDF text",
+        "keyword_coverage": "Keywords %",
+        "numbers_traced_share": "Numbers traced",
+        "bank_matched_share": "From bank",
+        "treering_bullets": "Treering",
+    }
+    table = Table(title=f"Benchmark {label} (mean, min-max over runs)")
+    for header in columns.values():
+        table.add_column(header)
+    for row in rows:
+        table.add_row(*[str(row.get(key, "")) for key in columns])
+    cli_art.console.print(table)
+    cli_art.console.print(
+        f"Per-run rows and details: {benchmark.label_dir(label)}", soft_wrap=True
+    )
+
+
 @cli.command(name="sample")
 def sample_cmd():
     """Builds a resume + cover letter against the permanent fixtures/sample_jd.txt
