@@ -638,7 +638,8 @@ def location_group():
     "--allow-search-backup",
     is_flag=True,
     default=False,
-    help="Allow the Google Maps grounding backup for addresses nothing else found",
+    help="Allow the Google Maps grounding backup for addresses nothing else found "
+    "(currently off: the Gemini free tier no longer includes Maps grounding)",
 )
 @click.option(
     "--limit",

@@ -429,6 +429,13 @@ MAPS_CACHE_DAYS = 30
 # 500 map-grounded requests/day on the free tier (Search grounding is ZERO
 # for every Gemini 3 model, which is why the old backup could never work).
 MAPS_BACKUP_MODEL = "gemini-3.5-flash-lite"
+# Google dropped Maps grounding from the free tier: AI Studio's rate-limit
+# page showed 0 RPD for every model on 2026-10-12 (the last Maps-resolved
+# address in the cache is from 2026-10-01). With it off, every Step 3 call
+# 429s through all keys and both flash-lites, returns nothing, and stamps
+# maps_failed on a company that may well be findable -- so Step 3 is skipped
+# entirely until this is flipped back.
+MAPS_GROUNDING_AVAILABLE = False
 _MAPS_ADDRESS_RE = re.compile(r"\*\*Address:\*\*\s*(.+)")
 _MAPS_WEBSITE_RE = re.compile(r"\*\*Website:\*\*\s*(\S+)")
 _US_ADDRESS_TAIL_RE = re.compile(
@@ -854,6 +861,7 @@ def enrich_job_location(
     if (
         not winning
         and allow_search_backup
+        and MAPS_GROUNDING_AVAILABLE
         and not agency
         and company
         and not gemini_previously_failed
