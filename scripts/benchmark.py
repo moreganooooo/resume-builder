@@ -58,6 +58,7 @@ SCORE_FIELDS = [
     "soft_violations",
     "never_claim_hits",
     "pdf_text_issues",
+    "rendered_widows",
     "keyword_coverage",
     "lines_with_numbers",
     "numbers_traced_share",
@@ -299,18 +300,63 @@ def _trace_metrics(resume_data: dict, jd: dict, corpus) -> dict:
     }
 
 
+_BULLET_GLYPH_RE = re.compile(r"^[•·▪●◦\-–]\s*")
+
+
+def _pdf_lines(pdf_path: str) -> list[str]:
+    """Every printed line of the PDF, in reading order, bullet glyphs off."""
+    from pdfminer.high_level import extract_pages
+    from pdfminer.layout import LTTextContainer, LTTextLine
+
+    out = []
+    for page in extract_pages(pdf_path):
+        for element in page:
+            if not isinstance(element, LTTextContainer):
+                continue
+            for line in element:
+                if isinstance(line, LTTextLine):
+                    text = " ".join(line.get_text().split())
+                    out.append(_BULLET_GLYPH_RE.sub("", text))
+    return out
+
+
+def rendered_widows(
+    pdf_path: str, resume_data: dict, min_words: int = 5
+) -> list[tuple[str, str]]:
+    """(bullet, its last printed line) for every bullet whose wrapped last
+    line has fewer than min_words words, measured in the rendered PDF
+    rather than estimated from a character count."""
+    printed = _pdf_lines(pdf_path)
+    widows = []
+    for job in resume_data.get("EXPERIENCE") or []:
+        for bullet in job.get("achievements") or []:
+            text = " ".join(html.unescape(re.sub(r"<[^>]+>", "", bullet)).split())
+            for i, line in enumerate(printed):
+                if len(line) < 20 or not text.startswith(line[:40]):
+                    continue
+                covered, j = line, i
+                while len(covered) < len(text) and j + 1 < len(printed):
+                    j += 1
+                    covered += " " + printed[j]
+                if j > i and len(printed[j].split()) < min_words:
+                    widows.append((bullet, printed[j]))
+                break
+    return widows
+
+
 def _render_metrics(resume_data: dict, pdf_path: str | None, jd_keywords) -> dict:
-    """Page count and text-layer issues, measured on the rendered PDF."""
+    """Page count, text-layer issues and widows, measured on the rendered PDF."""
     import validate_pdf_text
 
     if not (pdf_path and os.path.exists(pdf_path)):
-        return {"pages": "", "pdf_text_issues": ""}
+        return {"pages": "", "pdf_text_issues": "", "rendered_widows": ""}
     pdf_fatal, pdf_warn = validate_pdf_text.validate_pdf_text(
         pdf_path, resume_data, jd_keywords=jd_keywords
     )
     return {
         "pages": _pdf_pages(pdf_path),
         "pdf_text_issues": len(pdf_fatal) + len(pdf_warn),
+        "rendered_widows": len(rendered_widows(pdf_path, resume_data)),
     }
 
 

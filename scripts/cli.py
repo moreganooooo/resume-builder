@@ -884,6 +884,7 @@ def _print_bench_summary(benchmark, label):
         "soft_violations": "Soft",
         "never_claim_hits": "Never-claim",
         "pdf_text_issues": "PDF text",
+        "rendered_widows": "Widows",
         "keyword_coverage": "Keywords %",
         "numbers_traced_share": "Numbers traced",
         "bank_matched_share": "From bank",

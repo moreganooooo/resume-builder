@@ -135,5 +135,31 @@ class LineAttributionTest(unittest.TestCase):
         )
 
 
+class RenderedWidowsTest(unittest.TestCase):
+    RESUME = {
+        "EXPERIENCE": [
+            {
+                "achievements": [
+                    "Solved the challenge by hand as its answer key and wrote the rubric reviewers used",
+                    "Ran pod trainings and a full-day team training to roll out new sequences and processes",
+                    "Fits on one line",
+                ]
+            }
+        ]
+    }
+
+    def test_counts_wrapped_bullets_whose_last_line_is_short(self):
+        printed = [
+            "Solved the challenge by hand as its answer key and wrote the rubric",
+            "reviewers used",
+            "Ran pod trainings and a full-day team training to roll out new",
+            "sequences and processes plus more",
+            "Fits on one line",
+        ]
+        with patch.object(benchmark, "_pdf_lines", return_value=printed):
+            widows = benchmark.rendered_widows("x.pdf", self.RESUME)
+        self.assertEqual([last for _, last in widows], ["reviewers used"])
+
+
 if __name__ == "__main__":
     unittest.main()
