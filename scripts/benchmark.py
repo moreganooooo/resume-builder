@@ -488,3 +488,151 @@ def import_gold(label: str = "gold") -> int:
             json.dump({"ok": True, "seconds": None, "gold": gold}, f)
         count += 1
     return count
+
+
+# --- labelled line set -------------------------------------------------
+
+# Which check a violation came from, by its message's opening words.
+_CHECK_NAMES = [
+    (re.compile(r"^Bullet is \d+ chars"), "widow estimate (bullets)"),
+    (re.compile(r"^Skills line is \d+ chars"), "widow estimate (skills)"),
+    (re.compile(r"^Strict Semantic Guardrail"), "hallucinated-skill check"),
+    (re.compile(r"^Claims ledger"), "never-claim list"),
+    (re.compile(r"^Self-taught tool"), "self-taught tool check"),
+    (re.compile(r"^Tagline exceeds"), "tagline length"),
+    (re.compile(r"^Pronoun found"), "pronoun check"),
+    (re.compile(r"^Skills line has word"), "skills title case"),
+    (re.compile(r"^Date anchor"), "date anchor"),
+]
+# The sections a check reads. An item it quotes ("Multi-Line Phones",
+# "WordPress") can also appear in a section it never looked at, so a flag
+# is only pinned on lines in these sections.
+_CHECK_SECTIONS = {
+    "hallucinated-skill check": {"skills"},
+    "widow estimate (skills)": {"skills"},
+    "skills title case": {"skills"},
+    "self-taught tool check": {"bullet"},
+    "widow estimate (bullets)": {"bullet"},
+    "tagline length": {"tagline"},
+}
+_QUOTED_RE = re.compile(r"'([^']{3,200})'|\"([^\"]{3,200})\"")
+
+
+def _check_name(message: str) -> str:
+    for pattern, name in _CHECK_NAMES:
+        if pattern.search(message):
+            return name
+    head = re.split(r"[:(]", message, maxsplit=1)[0]
+    return " ".join(head.split()[:4])
+
+
+def _norm_text(text: str) -> str:
+    return " ".join(re.sub(r"<[^>]+>", " ", html.unescape(text or "")).split()).lower()
+
+
+def _flags_line(message: str, line: str) -> bool:
+    """True when a violation message points at this line: it quotes the
+    line's opening, or quotes an item (a skill, a phrase) the line holds."""
+    msg, text = _norm_text(message), _norm_text(line)
+    if text[:50] in msg:
+        return True
+    for m in _QUOTED_RE.finditer(message):
+        quoted = _norm_text(m.group(1) or m.group(2)).rstrip("…").strip()
+        if len(quoted) >= 3 and quoted in text:
+            return True
+    return False
+
+
+def _source_findings(sources: set[str]) -> dict[str, tuple[list[str], set[str]]]:
+    """Per source resume ("label/jd"): every violation today's checks raise
+    on it, and every number a line in it may trace to."""
+    corpus = _source_corpus()
+    findings = {}
+    for source in sorted(sources):
+        label, jd_id = source.split("/")
+        out_dir = _run_dir(label, jd_id, 1)
+        json_path = _find(out_dir, "_Resume.json")
+        if not json_path:
+            continue
+        with open(json_path, encoding="utf-8") as f:
+            resume_data = json.load(f)
+        jd_path = os.path.join(out_dir, "jd.json")
+        metrics = score_resume(
+            resume_data, _find(out_dir, "_Resume.pdf"), jd_path, corpus
+        )
+        with open(jd_path, encoding="utf-8") as f:
+            description = str(json.load(f).get("description") or "")
+        known = corpus[0] | {_norm_number(n) for n in _NUMBER_RE.findall(description)}
+        findings[source] = (metrics["_violations"], known)
+    return findings
+
+
+def _line_checks(line: dict, violations: list[str], known: set[str]) -> list[str]:
+    """The checks that flag one labelled line."""
+    flagged = set()
+    for v in violations:
+        name = _check_name(v)
+        if line["section"] not in _CHECK_SECTIONS.get(name, {line["section"]}):
+            continue
+        if _flags_line(v, line["text"]):
+            flagged.add(name)
+    checks = sorted(flagged)
+    if any(_norm_number(n) not in known for n in _NUMBER_RE.findall(line["text"])):
+        checks.append("number trace")
+    return checks
+
+
+def _check_rows(line_rows: list[dict]) -> list[dict]:
+    """Per check, false lines caught and true lines flagged, plus "any check"."""
+    scored = [r for r in line_rows if r["label"] in ("true", "false")]
+    totals = {
+        lab: sum(1 for r in scored if r["label"] == lab) for lab in ("false", "true")
+    }
+    names = sorted({c for r in scored for c in r["flagged_by"].split("; ") if c})
+    rows = []
+    for name in names + ["any check"]:
+        hit = [
+            r
+            for r in scored
+            if (name == "any check" and r["flagged_by"])
+            or name in r["flagged_by"].split("; ")
+        ]
+        rows.append(
+            {
+                "check": name,
+                "false_caught": sum(1 for r in hit if r["label"] == "false"),
+                "false_total": totals["false"],
+                "true_flagged": sum(1 for r in hit if r["label"] == "true"),
+                "true_total": totals["true"],
+            }
+        )
+    return rows
+
+
+def _write_csv(path: str, rows: list[dict]) -> None:
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def score_lines(lines_path: str | None = None) -> tuple[list[dict], list[dict]]:
+    """Runs today's checks on each line's source resume and records which
+    checks flag which labelled lines. Returns (per-line rows, per-check
+    rows) and writes both next to lines.csv. Lines labelled "unsure" are
+    reported but left out of the per-check counts."""
+    lines_path = lines_path or os.path.join(profile_paths.benchmark_dir(), "lines.csv")
+    with open(lines_path, encoding="utf-8", newline="") as f:
+        lines = list(csv.DictReader(f))
+    findings = _source_findings({ln["source"] for ln in lines})
+    line_rows = []
+    for ln in lines:
+        violations, known = findings.get(ln["source"], ([], set()))
+        line_rows.append(
+            {**ln, "flagged_by": "; ".join(_line_checks(ln, violations, known))}
+        )
+    check_rows = _check_rows(line_rows)
+    base = os.path.splitext(lines_path)[0]
+    _write_csv(f"{base}_flags.csv", line_rows)
+    _write_csv(f"{base}_checks.csv", check_rows)
+    return line_rows, check_rows

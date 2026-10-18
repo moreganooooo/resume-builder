@@ -847,6 +847,31 @@ def bench_gold_cmd():
     _print_bench_summary(benchmark, "gold")
 
 
+@bench_group.command(name="lines")
+def bench_lines_cmd():
+    """Scores today's checks on the labelled line set (lines.csv): false
+    lines each check catches and true lines it wrongly flags."""
+    import benchmark
+    from rich.table import Table
+
+    line_rows, check_rows = benchmark.score_lines()
+    table = Table(title="Checks on the labelled line set")
+    for header in ("Check", "False lines caught", "True lines flagged"):
+        table.add_column(header)
+    for row in check_rows:
+        table.add_row(
+            row["check"],
+            f"{row['false_caught']}/{row['false_total']}",
+            f"{row['true_flagged']}/{row['true_total']}",
+        )
+    cli_art.console.print(table)
+    missed = [r for r in line_rows if r["label"] == "false" and not r["flagged_by"]]
+    cli_art.console.print(
+        f"{len(missed)} false line(s) no check caught; per-line detail in lines_flags.csv",
+        soft_wrap=True,
+    )
+
+
 def _print_bench_summary(benchmark, label):
     from rich.table import Table
 

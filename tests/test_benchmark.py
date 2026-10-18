@@ -108,5 +108,32 @@ class GoldResumeDataTest(unittest.TestCase):
         self.assertEqual(data["SKILLS"], ["**Writing:** Copy, Editing"])
 
 
+class LineAttributionTest(unittest.TestCase):
+    def test_a_quoted_line_opening_flags_that_line(self):
+        msg = "Bullet is 113 chars and wraps: 'Built auto-color-coded Google Sheets that refreshed'"
+        self.assertTrue(
+            benchmark._flags_line(
+                msg, "Built auto-color-coded Google Sheets that refreshed"
+            )
+        )
+
+    def test_a_quoted_item_flags_lines_holding_it(self):
+        msg = "Strict Semantic Guardrail: Hallucinated skill or tool detected: 'Multi-Line Phones'"
+        self.assertTrue(
+            benchmark._flags_line(msg, "**Front Desk:** Reception, Multi-Line Phones")
+        )
+        self.assertFalse(benchmark._flags_line(msg, "**Software:** Excel, QuickBooks"))
+
+    def test_check_names_group_messages(self):
+        self.assertEqual(
+            benchmark._check_name("Claims ledger: Why claims 'resonates deeply'"),
+            "never-claim list",
+        )
+        self.assertEqual(
+            benchmark._check_name("Bullet count: 'Mercor' has 2 bullets"),
+            "Bullet count",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
