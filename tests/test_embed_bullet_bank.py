@@ -313,5 +313,37 @@ class TestMainFlow(unittest.TestCase):
         mock_embed.assert_called()
 
 
+class RebuildIndexTest(unittest.TestCase):
+    def test_points_the_rebuild_at_the_given_kb_dir(self):
+        seen = {}
+
+        def fake_main():
+            seen["csv"] = embed_bullet_bank.CSV_PATH
+            seen["npy"] = embed_bullet_bank.NPY_PATH
+
+        saved = (
+            embed_bullet_bank.KB_DIR,
+            embed_bullet_bank.CSV_PATH,
+            embed_bullet_bank.NPY_PATH,
+            embed_bullet_bank.META_PATH,
+            embed_bullet_bank.CHECKPOINT_PATH,
+        )
+        try:
+            with patch.object(embed_bullet_bank, "main", side_effect=fake_main):
+                embed_bullet_bank.rebuild_index("/tmp/other-profile-kb")
+        finally:
+            (
+                embed_bullet_bank.KB_DIR,
+                embed_bullet_bank.CSV_PATH,
+                embed_bullet_bank.NPY_PATH,
+                embed_bullet_bank.META_PATH,
+                embed_bullet_bank.CHECKPOINT_PATH,
+            ) = saved
+        self.assertEqual(
+            seen["csv"], "/tmp/other-profile-kb/bullet-bank-keepers-audited.csv"
+        )
+        self.assertEqual(seen["npy"], "/tmp/other-profile-kb/bullet_vectors_ge2_d768.npy")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -389,6 +389,19 @@ def main(model: str | None = None):
     )
 
 
+def rebuild_index(kb_dir: str | None = None) -> None:
+    """Re-embeds the primary bullet index for kb_dir (default: the active
+    profile's). A build calls this when the index no longer matches the
+    bank, so the bank's text is the only thing that decides what's mined.
+    Raises whatever main() raises when the rebuild can't finish."""
+    global KB_DIR, CSV_PATH, NPY_PATH, META_PATH, CHECKPOINT_PATH
+    if kb_dir and os.path.abspath(kb_dir) != os.path.abspath(KB_DIR):
+        KB_DIR = kb_dir
+        CSV_PATH = os.path.join(KB_DIR, "bullet-bank-keepers-audited.csv")
+        NPY_PATH, META_PATH, CHECKPOINT_PATH = index_paths(KB_DIR, EMBED_MODEL)
+    main()
+
+
 def build_nim_index():
     """Build the NIM embedding index -- separate from main() because it uses
     nim_fallback.embed_batch_nim instead of the Gemini embed API."""

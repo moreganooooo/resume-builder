@@ -435,16 +435,20 @@ class TestMineBulletBankStaleEmbeddingsGuard(unittest.TestCase):
         shutil.rmtree(self.tmp_dir, ignore_errors=True)
 
     @patch("orchestrator.GeminiClient.embed", return_value=[1.0, 0.0])
-    def test_missing_meta_skips_mining_rather_than_using_unverified_embeddings(
-        self, mock_embed
-    ):
-        # No .meta sidecar written at all -- same class of risk as a stale
-        # one: the .npy's alignment with the CSV can't be verified.
-        results = self.engine.mine_bullet_bank("some JD text", {})
-        self.assertEqual(results, [])
+    def test_missing_meta_rebuilds_the_index_before_mining(self, mock_embed):
+        # No .meta sidecar at all: the .npy's alignment with the CSV can't be
+        # verified, so the build rebuilds the index and then mines.
+        def rebuild(kb_dir):
+            self.assertEqual(kb_dir, self.tmp_dir)
+            _write_matching_meta(self.tmp_dir, self.rows)
+
+        with patch("embed_bullet_bank.rebuild_index", side_effect=rebuild) as rebuild_mock:
+            results = self.engine.mine_bullet_bank("some JD text", {})
+        rebuild_mock.assert_called_once()
+        self.assertEqual(len(results), 2)
 
     @patch("orchestrator.GeminiClient.embed", return_value=[1.0, 0.0])
-    def test_meta_hash_mismatch_skips_mining_even_with_matching_row_count(
+    def test_meta_hash_mismatch_rebuilds_even_with_matching_row_count(
         self, mock_embed
     ):
         # Same row count as when embedded, but the bullet text itself
@@ -453,8 +457,27 @@ class TestMineBulletBankStaleEmbeddingsGuard(unittest.TestCase):
             json.dump(
                 {"bullets_sha": "stale-hash-from-a-previous-version-of-the-bank"}, f
             )
-        results = self.engine.mine_bullet_bank("some JD text", {})
-        self.assertEqual(results, [])
+        with patch(
+            "embed_bullet_bank.rebuild_index",
+            side_effect=lambda kb_dir: _write_matching_meta(self.tmp_dir, self.rows),
+        ) as rebuild_mock:
+            results = self.engine.mine_bullet_bank("some JD text", {})
+        rebuild_mock.assert_called_once()
+        self.assertEqual(len(results), 2)
+
+    @patch("orchestrator.GeminiClient.embed", return_value=[1.0, 0.0])
+    def test_a_failed_rebuild_stops_the_build(self, mock_embed):
+        with patch(
+            "embed_bullet_bank.rebuild_index", side_effect=RuntimeError("embedding quota")
+        ):
+            with self.assertRaises(orchestrator.StaleBulletIndexError):
+                self.engine.mine_bullet_bank("some JD text", {})
+
+    @patch("orchestrator.GeminiClient.embed", return_value=[1.0, 0.0])
+    def test_a_rebuild_that_leaves_the_index_stale_stops_the_build(self, mock_embed):
+        with patch("embed_bullet_bank.rebuild_index"):
+            with self.assertRaises(orchestrator.StaleBulletIndexError):
+                self.engine.mine_bullet_bank("some JD text", {})
 
     @patch("orchestrator.GeminiClient.embed", return_value=[1.0, 0.0])
     def test_matching_meta_hash_allows_mining(self, mock_embed):

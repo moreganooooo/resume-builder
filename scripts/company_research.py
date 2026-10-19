@@ -620,6 +620,14 @@ def apply_vocabulary_substitutions(text: str, substitutions: list) -> str:
     return text
 
 
+_CURRENT_PERIOD_RE = re.compile(r"\b(?:present|current)\s*$", re.IGNORECASE)
+
+
+def _is_current_role(role: dict) -> bool:
+    """True when a built role's period runs to the present."""
+    return bool(_CURRENT_PERIOD_RE.search(str(role.get("period") or "")))
+
+
 def apply_vocabulary_substitutions_to_resume(
     resume_data: dict, substitutions: list
 ) -> dict:
@@ -632,12 +640,16 @@ def apply_vocabulary_substitutions_to_resume(
     (category and tool names are precise technical terms, not
     customer-facing prose). Defensive about shape because it runs on
     model-generated JSON.
+
+    Current roles only (a period ending in "Present" or "Current"). A past
+    employer's bullets keep that employer's own words: on 2026-10-12 this
+    swap turned "employees" into "Tailscalars" in an Element 8 bullet.
     """
     if not substitutions or not isinstance(resume_data, dict):
         return resume_data
 
     for role in resume_data.get("EXPERIENCE") or []:
-        if not isinstance(role, dict):
+        if not isinstance(role, dict) or not _is_current_role(role):
             continue
         achievements = role.get("achievements")
         if not isinstance(achievements, list):

@@ -40,7 +40,11 @@ class TestVocabularyWiringContract(unittest.TestCase):
         resume_data = {
             "SUMMARY": "Strategist",
             "EXPERIENCE": [
-                {"company": "Acme", "achievements": ["Grew customers by 30%"]}
+                {
+                    "company": "Acme",
+                    "period": "2025 – Present",
+                    "achievements": ["Grew customers by 30%"],
+                }
             ],
         }
         pairs = [{"generic_term": "customers", "company_term": "guests"}]
