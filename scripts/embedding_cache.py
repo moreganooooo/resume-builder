@@ -18,12 +18,26 @@ cache sits beside the indexes it feeds, in the profile's knowledge base.
 
 import json
 import os
+import sys
 import time
 from typing import Callable
 
 import numpy as np
 
+import profile_paths
 from atomic_write import atomic_write
+
+_REAL_PROFILES_DIR = os.path.abspath(profile_paths.PROFILES_DIR)
+
+
+def _real_profile_under_test(base: str) -> bool:
+    """True when a test would read or write a cache inside the developer's
+    own profiles/ folder (same signal as db._is_unisolated_test_write). A
+    test's fake vectors must never land in the real cache, and real cached
+    vectors must never change what a test's mocked embedder is asked for."""
+    if "unittest" not in sys.modules:
+        return False
+    return os.path.abspath(base).casefold().startswith(_REAL_PROFILES_DIR.casefold() + os.sep)
 
 
 def cache_key(text: str) -> str:
@@ -50,7 +64,10 @@ class VectorCache:
         self.keys: list = []
         self.rows: list = []
         self._index: dict = {}
-        self._load()
+        # Under a test, a cache in the real profile is memory-only and starts empty.
+        self._memory_only = _real_profile_under_test(base)
+        if not self._memory_only:
+            self._load()
 
     @property
     def _npy(self) -> str:
@@ -125,10 +142,13 @@ class VectorCache:
     def save(self) -> None:
         """Writes the cache, first taking in rows another process saved
         since this one loaded, so two writers never drop each other's work."""
+        if self._memory_only:
+            return
         disk_keys, disk_matrix = self._read_disk()
         merged = VectorCache.__new__(VectorCache)
         merged.base, merged.model, merged.dim = self.base, self.model, self.dim
         merged.keys, merged.rows, merged._index = [], [], {}
+        merged._memory_only = False
         for key, row in zip(disk_keys, disk_matrix if disk_matrix is not None else []):
             merged._put(key, row)
         for key, row in zip(self.keys, self.rows):

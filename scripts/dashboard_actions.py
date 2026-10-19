@@ -430,7 +430,9 @@ def _compute_skill_matrix_for_jd(path: str) -> None:
 
     import jd_manager
     import numpy as np
-    from embed_bullet_bank import BATCH_SIZE, embed_batch
+    import embedding_cache
+    import profile_paths
+    from embed_bullet_bank import BATCH_SIZE, embed_batch, vector_cache
     from vector_store import cosine_similarity_matrix
 
     evaluation = jd_manager.read_evaluation(path)
@@ -477,16 +479,18 @@ def _compute_skill_matrix_for_jd(path: str) -> None:
 
     anchored_mask = _load_verified_skill_anchored_mask()
 
-    skill_vecs = []
-    for i in range(0, len(skill_names), BATCH_SIZE):
-        batch = skill_names[i : i + BATCH_SIZE]
-        skill_vecs.extend(embed_batch(batch))
+    # Through the shared text-keyed cache: a phrase like "Salesforce" is
+    # embedded once for every posting that names it, and recomputing a
+    # matrix whose phrases are all cached makes no API calls.
+    cache = vector_cache(profile_paths.kb_dir())
+    embedding_cache.embed_missing(cache, skill_names, embed_batch, BATCH_SIZE)
+    skill_vecs = cache.matrix_for(skill_names)
 
     reference = _coverage_reference(verified_vecs, anchored_mask)
 
     skill_matrix = []
     for name, vec in zip(skill_names, skill_vecs):
-        if vec:
+        if len(vec):
             scores = cosine_similarity_matrix(
                 np.array(vec, dtype=np.float32), verified_vecs
             )

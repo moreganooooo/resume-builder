@@ -190,3 +190,17 @@ class SkillsEmbedTest(unittest.TestCase):
         shown.assert_called_once_with("vectors not updated")
         with open(self.tools) as f:
             self.assertEqual(self.json.load(f)["tools"], [{"name": "Canva"}])
+
+
+class RealProfileGuardTest(unittest.TestCase):
+    def test_a_cache_in_the_real_profile_is_memory_only_under_test(self):
+        base = embedding_cache.cache_base(
+            os.path.join(embedding_cache._REAL_PROFILES_DIR, "morgan", "knowledge_base"), "ge2", 768
+        )
+        cache = embedding_cache.VectorCache(base, "gemini-embedding-2", 768)
+        self.assertEqual(cache.keys, [])
+        cache.add(["test-only phrase"], [[0.0] * 768])
+        cache.save()
+        if os.path.exists(base + ".keys.json"):
+            with open(base + ".keys.json", encoding="utf-8") as f:
+                self.assertNotIn("test-only phrase", f.read())
