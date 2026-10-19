@@ -739,6 +739,42 @@ def read_referral(jd_path: str) -> dict | None:
     return data.get("_referral")
 
 
+def save_sent_record(jd_path: str, record: dict) -> None:
+    """Persists how a sent resume was framed into the JD's own JSON under a
+    _sent key (kind of role, angle, review minutes, plus logged_at), beside
+    the _application status inbox sync moves as replies arrive, so replies
+    can later be grouped by framing (see sent_log). No-ops silently for
+    non-JSON-dict JDs, same as save_referral()."""
+    try:
+        with open(jd_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+        return
+    if not isinstance(data, dict):
+        return
+
+    data["_sent"] = {
+        **record,
+        "logged_at": datetime.datetime.now().isoformat(timespec="seconds"),
+    }
+    with atomic_write(jd_path, encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+    _sync_jd_to_db(jd_path, data)
+
+
+def read_sent_record(jd_path: str) -> dict | None:
+    """Reads back a persisted _sent (see save_sent_record()), or None if the
+    JD isn't a JSON dict or was never logged as sent."""
+    try:
+        with open(jd_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    return data.get("_sent")
+
+
 def save_ats_classification(jd_path: str, classification: dict) -> None:
     """Persists an ATS provider classification (see
     scan_ats.classify_ats()) into the JD's own JSON file under an

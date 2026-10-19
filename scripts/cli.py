@@ -1294,6 +1294,82 @@ def timeline_cmd(job_id_or_query: str, profile: str | None = None):
     application_timeline.render_application_timeline_terminal(res)
 
 
+@cli.command(name="sent")
+@click.argument("query", required=False)
+@click.option("--kind", default=None, help="Kind of role (marketing, content, ...).")
+@click.option("--angle", default=None, help="How Treering was framed (campaign, ...).")
+@click.option(
+    "--minutes",
+    type=click.IntRange(0, 600),
+    default=None,
+    help="Minutes spent reviewing the resume before sending.",
+)
+@click.option("--report", is_flag=True, help="Show replies by angle and kind instead.")
+def sent_cmd(query, kind, angle, minutes, report):
+    """Logs a sent resume's kind of role, angle and review minutes, and marks
+    it Applied, so replies can be grouped by framing (--report)."""
+    import sent_log
+
+    if report:
+        _print_sent_report(sent_log)
+        return
+    matches = sent_log.find_jobs(query) if query else sent_log.recent_untagged()
+    if not matches:
+        cli_art.display_error(
+            f"No built resume matches '{query}'." if query else "No untagged resumes found."
+        )
+        return
+    row = _pick_sent_row(matches, auto=bool(query))
+    if row["sent"] and not click.confirm(
+        f"Already logged as {row['sent'].get('kind')}, {row['sent'].get('angle')}. Replace it?"
+    ):
+        return
+    kind = kind or click.prompt(f"Kind of role ({', '.join(sent_log.ROLE_KINDS)}, or your own)")
+    angle = angle or click.prompt(f"Angle ({', '.join(sent_log.ANGLES)}, or your own)")
+    if minutes is None:
+        minutes = click.prompt("Review minutes before sending", type=click.IntRange(0, 600))
+    sent_log.record_send(row["path"], kind, angle, minutes)
+    cli_art.console.print(
+        f"Logged {row['title']} at {row['company']}: {kind.lower()}, {angle.lower()}, "
+        f"{minutes} min.",
+        soft_wrap=True,
+    )
+
+
+def _pick_sent_row(matches, auto):
+    """The single match when a search found one, else a numbered choice."""
+    if auto and len(matches) == 1:
+        return matches[0]
+    shown = matches[:15]
+    for i, row in enumerate(shown, 1):
+        tag = " [logged]" if row["sent"] else ""
+        cli_art.console.print(
+            f"{i:>2}. {row['title']} -- {row['company']}{tag}", soft_wrap=True
+        )
+    if len(matches) > len(shown):
+        cli_art.console.print(f"...and {len(matches) - len(shown)} more; narrow the search.")
+    choice = click.prompt("Which one", type=click.IntRange(1, len(shown)))
+    return shown[choice - 1]
+
+
+def _print_sent_report(sent_log):
+    from rich.table import Table
+
+    table = Table(title="Sent resumes by framing")
+    for header in ("Group", "Sent", "Replies", "Interviews", "Median review min"):
+        table.add_column(header)
+    for row in sent_log.report():
+        median = row["median_minutes"]
+        table.add_row(
+            row["group"],
+            str(row["sent"]),
+            str(row["replies"]),
+            str(row["interviews"]),
+            "" if median is None else f"{median:g}",
+        )
+    cli_art.console.print(table)
+
+
 @cli.command(name="agency-view")
 @click.option(
     "--filter", "agency_filter", default=None, help="Filter by staffing agency name."

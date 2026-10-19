@@ -1411,6 +1411,14 @@ HELP_SECTIONS = [
                 "one application's full history (job ID or search text)",
             ),
             (
+                "resume sent [JOB]",
+                "log a sent resume's kind of role, angle and review minutes",
+            ),
+            (
+                "resume sent --report",
+                "replies and interviews by angle and kind of role",
+            ),
+            (
                 "resume agency-view",
                 "staffing agencies you've dealt with and their ghost rates",
             ),
