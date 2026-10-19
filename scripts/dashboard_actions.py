@@ -433,7 +433,6 @@ def _compute_skill_matrix_for_jd(path: str) -> None:
     import embedding_cache
     import profile_paths
     from embed_bullet_bank import BATCH_SIZE, embed_batch, vector_cache
-    from vector_store import cosine_similarity_matrix
 
     evaluation = jd_manager.read_evaluation(path)
     if not evaluation:
@@ -487,20 +486,75 @@ def _compute_skill_matrix_for_jd(path: str) -> None:
     skill_vecs = cache.matrix_for(skill_names)
 
     reference = _coverage_reference(verified_vecs, anchored_mask)
+    jd_manager.save_skill_matrix(
+        path,
+        _score_skill_matrix(skill_names, skill_vecs, verified_vecs, reference),
+        jd_manager._current_skills_hash(),
+    )
+
+
+def _score_skill_matrix(skill_names, skill_vecs, verified_vecs, reference) -> list:
+    """Each JD skill's coverage: its best match among the verified skills,
+    ranked against the reference distribution. Pure math, no API calls."""
+    import numpy as np
+    from vector_store import cosine_similarity_matrix
 
     skill_matrix = []
     for name, vec in zip(skill_names, skill_vecs):
         if len(vec):
-            scores = cosine_similarity_matrix(
-                np.array(vec, dtype=np.float32), verified_vecs
-            )
+            scores = cosine_similarity_matrix(np.array(vec, dtype=np.float32), verified_vecs)
             max_score = float(np.max(scores)) if len(scores) > 0 else 0.0
-            coverage_pct = _coverage_percentile(max_score, reference)
-            skill_matrix.append({"skill": name, "coverage": coverage_pct})
-
+            skill_matrix.append(
+                {"skill": name, "coverage": _coverage_percentile(max_score, reference)}
+            )
     skill_matrix.sort(key=lambda x: x["coverage"])
-    evaluation["skill_matrix"] = skill_matrix
-    jd_manager.save_evaluation(path, evaluation)
+    return skill_matrix
+
+
+def _outdated_matrices(current_sha) -> list:
+    """Pending evaluated jobs whose skill matrix is stamped with an older
+    skills list, as (path, phrases). Matrices from before stamping carry no
+    version and are left as they are: their phrases were never cached, so
+    redoing them would cost an API call per job."""
+    import picker
+
+    out = []
+    for jd in picker.list_all_evaluated_jds(statuses=["Pending"]):
+        evaluation = jd.get("evaluation") or {}
+        matrix = evaluation.get("skill_matrix")
+        stamped = evaluation.get("skill_matrix_skills_sha")
+        if matrix and stamped and stamped != current_sha:
+            phrases = [row.get("skill") for row in matrix if isinstance(row, dict)]
+            out.append((jd["path"], [p for p in phrases if p]))
+    return out
+
+
+def refresh_outdated_matrices() -> dict:
+    """Recomputes every outdated skill matrix whose phrases are all in the
+    vector cache, from cached vectors alone (no API calls), so the Jobs
+    screen is current after a skills change. A matrix with an uncached
+    phrase is counted in need_api and left as it is. Returns counts."""
+    import jd_manager
+    import jd_source
+    import profile_paths
+    from embed_bullet_bank import vector_cache
+
+    current_sha = jd_manager._current_skills_hash()
+    verified_vecs = _load_verified_skill_reference_vectors()
+    if not current_sha or verified_vecs is None:
+        return {"recomputed": 0, "need_api": 0}
+    reference = _coverage_reference(verified_vecs, _load_verified_skill_anchored_mask())
+    cache = vector_cache(profile_paths.kb_dir())
+    recomputed = need_api = 0
+    for jd_path, phrases in _outdated_matrices(current_sha):
+        if not phrases or cache.missing(phrases):
+            need_api += 1
+            continue
+        matrix = _score_skill_matrix(phrases, cache.matrix_for(phrases), verified_vecs, reference)
+        with jd_source.resolved_jd(jd_path) as (path, _is_db):
+            jd_manager.save_skill_matrix(path, matrix, current_sha)
+        recomputed += 1
+    return {"recomputed": recomputed, "need_api": need_api}
 
 
 def _matrix(jd_path: str, jobs_path: str) -> int:

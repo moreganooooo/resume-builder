@@ -754,3 +754,62 @@ class TestCancelledMessage(unittest.TestCase):
 
     def test_unknown_action_makes_no_claim(self):
         self.assertEqual(dashboard_actions._cancelled_message("archive"), "Cancelled.")
+
+
+class TestRefreshOutdatedMatrices(unittest.TestCase):
+    """Step 5 of Embedding upkeep: a skills change redoes stamped matrices
+    from cached vectors, without touching the score itself."""
+
+    def setUp(self):
+        import tempfile
+
+        import embedding_cache
+
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.cache = embedding_cache.VectorCache(
+            embedding_cache.cache_base(self.tmp, "t", 2), "t", 2
+        )
+        self.cache.add(["Python", "Go"], [[1.0, 0.0], [0.0, 1.0]])
+
+    def _jd(self, name, evaluation):
+        path = os.path.join(self.tmp, name)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"job_title": "Role", "_evaluation": evaluation}, f)
+        return path
+
+    def test_redoes_stamped_matrices_from_the_cache_only(self):
+        old = {"evaluated_at": "2026-10-01T00:00:00", "skills_ledger_hash": "old"}
+        stale = self._jd("a.json", {**old, "skill_matrix_skills_sha": "old",
+                                    "skill_matrix": [{"skill": "Python", "coverage": 0.0}]})
+        uncached = self._jd("b.json", {**old, "skill_matrix_skills_sha": "old",
+                                       "skill_matrix": [{"skill": "Rust", "coverage": 0.0}]})
+        legacy = self._jd("c.json", {**old, "skill_matrix": [{"skill": "Go", "coverage": 0.0}]})
+        rows = [{"path": p, "evaluation": json.load(open(p))["_evaluation"]}
+                for p in (stale, uncached, legacy)]
+
+        @contextlib.contextmanager
+        def resolved(path):
+            yield path, False
+
+        with (
+            patch("picker.list_all_evaluated_jds", return_value=rows),
+            patch("jd_manager._current_skills_hash", return_value="new"),
+            patch("dashboard_actions._load_verified_skill_reference_vectors",
+                  return_value=np.array([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32)),
+            patch("dashboard_actions._load_verified_skill_anchored_mask", return_value=None),
+            patch("embed_bullet_bank.vector_cache", return_value=self.cache),
+            patch("jd_source.resolved_jd", side_effect=resolved),
+        ):
+            counts = dashboard_actions.refresh_outdated_matrices()
+
+        self.assertEqual(counts, {"recomputed": 1, "need_api": 1})
+        with open(stale) as f:
+            evaluation = json.load(f)["_evaluation"]
+        self.assertEqual(evaluation["skill_matrix_skills_sha"], "new")
+        self.assertEqual(evaluation["skill_matrix"][0]["skill"], "Python")
+        # The score itself was not re-scored, so it keeps its date and hash.
+        self.assertEqual(evaluation["evaluated_at"], "2026-10-01T00:00:00")
+        self.assertEqual(evaluation["skills_ledger_hash"], "old")
+        with open(legacy) as f:
+            self.assertNotIn("skill_matrix_skills_sha", json.load(f)["_evaluation"])

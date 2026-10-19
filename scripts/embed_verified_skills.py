@@ -271,12 +271,20 @@ def refresh(tools_path: str | None = None) -> str | None:
                 "is off until then."
             )
         main(quiet=True)
-        return None
     except Exception as e:
         return (
             f"Skill vectors not updated ({e}). The save is kept and the next save or "
             "build tries again; meaning-based skill matching is off until then."
         )
+    try:
+        # Every Skills matrix computed against the old list, redone from
+        # cached vectors (no API calls) so the Jobs screen stays current.
+        import dashboard_actions
+
+        dashboard_actions.refresh_outdated_matrices()
+    except Exception as e:
+        return f"Skills matrices not refreshed ({e}); Shift+M on the Jobs screen redoes them."
+    return None
 
 
 if __name__ == "__main__":

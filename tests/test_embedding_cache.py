@@ -107,6 +107,10 @@ class SkillsEmbedTest(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp)
         self.tools = os.path.join(self.tmp, "verified_tools.json")
+        # The matrix refresh walks the real job list; its own tests cover it.
+        p = patch("dashboard_actions.refresh_outdated_matrices", return_value={})
+        p.start()
+        self.addCleanup(p.stop)
         for attr, name in (
             ("TOOLS_JSON_PATH", "verified_tools.json"),
             ("NPY_PATH", "skills.npy"),

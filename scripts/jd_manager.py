@@ -253,6 +253,7 @@ def save_evaluation(jd_path: str, evaluation: dict) -> None:
         "practical_pursue_subscores": evaluation.get("practical_pursue_subscores")
         or {},
         "skill_matrix": evaluation.get("skill_matrix") or [],
+        "skill_matrix_skills_sha": evaluation.get("skill_matrix_skills_sha"),
         # The experience prerequisites the posting asks for that the
         # resume does not yet evidence. This dict is an explicit
         # ALLOWLIST, not a copy, so a key the model produces and the
@@ -275,6 +276,26 @@ def save_evaluation(jd_path: str, evaluation: dict) -> None:
         "scoring_version": SCORING_VERSION,
         "skills_ledger_hash": _current_skills_hash(),
     }
+    with atomic_write(jd_path, encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+    _sync_jd_to_db(jd_path, data)
+
+
+def save_skill_matrix(jd_path: str, skill_matrix: list, skills_sha: str | None) -> None:
+    """Replaces only the evaluation's skill matrix, stamped with the skills
+    list it was computed against. Unlike save_evaluation(), the score's own
+    evaluated_at and skills_ledger_hash are left alone: recomputing the
+    matrix re-scores nothing, so it must not make an old score look fresh.
+    No-ops for JDs without a JSON-dict evaluation."""
+    try:
+        with open(jd_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+        return
+    if not isinstance(data, dict) or not isinstance(data.get("_evaluation"), dict):
+        return
+    data["_evaluation"]["skill_matrix"] = skill_matrix
+    data["_evaluation"]["skill_matrix_skills_sha"] = skills_sha
     with atomic_write(jd_path, encoding="utf-8") as f:
         json.dump(data, f, indent=2)
     _sync_jd_to_db(jd_path, data)

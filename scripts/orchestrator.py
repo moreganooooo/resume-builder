@@ -1010,8 +1010,9 @@ def semantic_skill_matches(jd_skill_names) -> list:
             # Never match on out-of-date vectors silently: refresh first
             # (usually one call for the names added since), or say so.
             warning = evs.refresh()
-            if warning or not evs.index_is_current(names):
-                _warn_skill_vectors_once(warning or "Skill vectors are out of date.")
+            if warning:
+                _warn_skill_vectors_once(warning)
+            if not evs.index_is_current(names):
                 return []
         ledger = np.load(evs.NPY_PATH)
         if len(ledger) != len(names):
