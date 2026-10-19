@@ -11,11 +11,16 @@ sys.path.insert(0, SCRIPTS_DIR)
 
 import orchestrator  # noqa: E402
 
+# tests/ itself, so `import sandbox` works when run standalone.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import sandbox  # noqa: E402
+
 
 class TestOrchestratorCoverletterVoice(unittest.TestCase):
 
     def setUp(self):
         self.engine = orchestrator.ResumeEngine()
+        sandbox.redirect_engine_outputs(self, self.engine)
         self.jd_path = os.path.join(os.path.dirname(__file__), "_tmp_jd_voice.json")
         with open(self.jd_path, "w", encoding="utf-8") as f:
             json.dump(

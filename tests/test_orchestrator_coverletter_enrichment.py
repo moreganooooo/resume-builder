@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import jd_manager  # noqa: E402
 import orchestrator  # noqa: E402
 import profile_paths  # noqa: E402
+import sandbox  # noqa: E402
 
 
 class TestCoverLetterSchemaNewFields(unittest.TestCase):
@@ -116,6 +117,7 @@ class TestCoverLetterEnrichmentWiring(unittest.TestCase):
         self.addCleanup(self._persona_sandbox.__exit__, None, None, None)
 
         self.engine = orchestrator.ResumeEngine()
+        sandbox.redirect_engine_outputs(self, self.engine)
         self.jd_path = os.path.join(
             os.path.dirname(__file__), "_tmp_jd_enrichment.json"
         )
@@ -234,6 +236,7 @@ class TestReferralInjection(unittest.TestCase):
 
     def setUp(self):
         self.engine = orchestrator.ResumeEngine()
+        sandbox.redirect_engine_outputs(self, self.engine)
         self.jd_path = os.path.join(os.path.dirname(__file__), "_tmp_jd_referral.json")
         with open(self.jd_path, "w", encoding="utf-8") as f:
             json.dump(
@@ -371,6 +374,7 @@ class TestAtsClassificationAndKeywordFrontLoading(unittest.TestCase):
 
     def setUp(self):
         self.engine = orchestrator.ResumeEngine()
+        sandbox.redirect_engine_outputs(self, self.engine)
         self._temp_dir = tempfile.TemporaryDirectory()
         self.jd_path = os.path.join(self._temp_dir.name, "jd_ats_classification.json")
         self.job_key = None
