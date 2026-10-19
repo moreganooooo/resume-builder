@@ -73,11 +73,18 @@ def _save_verified_tools(data: dict) -> bool:
 
         with atomic_write(path, encoding="utf-8") as f:
             json.dump(data, f, indent=2)
-        return True
     except Exception as e:
         cli_art.display_error(f"Failed to save verified_tools.json: {e}")
         _pause()
         return False
+    # Embed any new names now (usually one API call), so meaning-based
+    # matching never silently runs on out-of-date vectors.
+    import embed_verified_skills
+
+    warning = embed_verified_skills.refresh(path)
+    if warning:
+        cli_art.display_error(warning)
+    return True
 
 
 def _get_dismissed_skills_path() -> str:

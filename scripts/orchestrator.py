@@ -981,6 +981,16 @@ SEMANTIC_SKILL_MATCH_THRESHOLD = 0.82
 SEMANTIC_SKILL_MATCHES_PER_JD_SKILL = 3
 
 
+_SKILL_VECTOR_WARNINGS: set = set()
+
+
+def _warn_skill_vectors_once(message: str) -> None:
+    """Shows a skill-vector warning once per run, not once per posting."""
+    if message not in _SKILL_VECTOR_WARNINGS:
+        _SKILL_VECTOR_WARNINGS.add(message)
+        cli_art.cli_warning(message)
+
+
 def semantic_skill_matches(jd_skill_names) -> list:
     """Ledger skills close in MEANING to the posting's own extracted skills --
     what the lexical relevant_skill_names() misses when a posting and the
@@ -996,10 +1006,13 @@ def semantic_skill_matches(jd_skill_names) -> list:
         from embed_bullet_bank import BATCH_SIZE, embed_batch
 
         names = evs.load_verified_skill_names()
-        with open(evs.META_PATH, "r", encoding="utf-8") as f:
-            meta = json.load(f)
-        if meta.get("names_sha") != evs._names_sha(names):
-            return []
+        if not evs.index_is_current(names):
+            # Never match on out-of-date vectors silently: refresh first
+            # (usually one call for the names added since), or say so.
+            warning = evs.refresh()
+            if warning or not evs.index_is_current(names):
+                _warn_skill_vectors_once(warning or "Skill vectors are out of date.")
+                return []
         ledger = np.load(evs.NPY_PATH)
         if len(ledger) != len(names):
             return []

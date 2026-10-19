@@ -143,3 +143,50 @@ class SkillsEmbedTest(unittest.TestCase):
             self.assertEqual(calls, [])
         matrix = np.load(self.evs.NPY_PATH)
         self.assertEqual(matrix[:, 0].tolist(), [5.0, 5.0, 10.0])
+
+    def test_refresh_embeds_new_names_and_reports_nothing(self):
+        from unittest.mock import patch
+
+        dim = self.evs.EMBED_DIM
+        self._write(["Salesforce"])
+        with patch.object(self.evs, "embed_batch", side_effect=lambda t: [[1.0] * dim for _ in t]):
+            self.assertIsNone(self.evs.refresh(self.tools))
+        self.assertTrue(self.evs.index_is_current(["Salesforce"]))
+        self.assertEqual(self.evs.names_for_sha(self.evs._names_sha(["Salesforce"])), ["Salesforce"])
+
+    def test_refresh_never_raises_and_keeps_the_save(self):
+        from unittest.mock import patch
+
+        self._write(["Salesforce"])
+        with patch.object(self.evs, "embed_batch", side_effect=RuntimeError("rate limited")):
+            warning = self.evs.refresh(self.tools)
+        self.assertIn("rate limited", warning)
+        self.assertIn("next save or build tries again", warning)
+
+    def test_refresh_leaves_a_big_backlog_to_the_menu_step(self):
+        from unittest.mock import patch
+
+        self._write([f"Skill {i}" for i in range(self.evs.SAVE_EMBED_LIMIT + 1)])
+        with patch.object(self.evs, "embed_batch") as embed:
+            warning = self.evs.refresh(self.tools)
+        embed.assert_not_called()
+        self.assertIn("Embed verified skills", warning)
+
+    def test_refresh_ignores_another_profiles_tools_file(self):
+        self.assertIsNone(self.evs.refresh(os.path.join(self.tmp, "elsewhere.json")))
+
+    def test_saving_tools_refreshes_vectors_and_shows_any_warning(self):
+        from unittest.mock import patch
+
+        import skills_menu
+
+        with (
+            patch.object(skills_menu, "_get_verified_tools_path", return_value=self.tools),
+            patch.object(self.evs, "refresh", return_value="vectors not updated") as refresh,
+            patch.object(skills_menu.cli_art, "display_error") as shown,
+        ):
+            self.assertTrue(skills_menu._save_verified_tools({"tools": [{"name": "Canva"}]}))
+        refresh.assert_called_once_with(self.tools)
+        shown.assert_called_once_with("vectors not updated")
+        with open(self.tools) as f:
+            self.assertEqual(self.json.load(f)["tools"], [{"name": "Canva"}])
