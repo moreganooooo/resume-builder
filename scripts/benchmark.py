@@ -549,6 +549,7 @@ _CHECK_NAMES = [
     (re.compile(r"^Pronoun found"), "pronoun check"),
     (re.compile(r"^Skills line has word"), "skills title case"),
     (re.compile(r"^Date anchor"), "date anchor"),
+    (re.compile(r"^Internal note leaked"), "internal-note check"),
 ]
 # The sections a check reads. An item it quotes ("Multi-Line Phones",
 # "WordPress") can also appear in a section it never looked at, so a flag
