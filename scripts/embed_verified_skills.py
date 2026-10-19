@@ -3,7 +3,8 @@ Matrix's calibration reference.
 
 Run this script whenever verified_tools.json changes. It embeds every
 verified tool/skill NAME (short phrases, e.g. "Salesforce CRM") using
-gemini-embedding-2 and saves:
+gemini-embedding-2, taking every name already embedded from
+embedding_cache.py so only new names reach the API, and saves:
 
   profiles/<profile>/knowledge_base/verified_skill_vectors_ge2_d768.npy
       Shape: (N, 768) float32 array, one row per unique tool/skill name.
@@ -37,7 +38,6 @@ import hashlib
 import json
 import os
 import sys
-import time
 
 import numpy as np
 
@@ -46,10 +46,11 @@ if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
 import cli_art  # noqa: E402
+import embedding_cache  # noqa: E402
 import profile_paths  # noqa: E402
 import theme  # noqa: E402
 from atomic_write import atomic_write  # noqa: E402
-from embed_bullet_bank import embed_batch  # noqa: E402
+from embed_bullet_bank import embed_batch, vector_cache  # noqa: E402
 from embed_bullet_bank import (  # noqa: E402
     BATCH_SIZE,
     EMBED_DIM,
@@ -106,36 +107,24 @@ def load_anchored_flags(names: list) -> list[bool]:
     return [n.lower() in anchored for n in names]
 
 
-def load_checkpoint(expected_sha: str):
-    if os.path.exists(CHECKPOINT_PATH):
-        data = np.load(CHECKPOINT_PATH, allow_pickle=False)
-        saved_sha = str(data["names_sha"]) if "names_sha" in data else None
-        if saved_sha != expected_sha:
-            cli_art.console.print(
-                f"   {theme.colorize_icon('warning')}  Verified skills changed since this "
-                "checkpoint was saved -- discarding stale progress and starting over.",
-                soft_wrap=True,
-            )
-            os.remove(CHECKPOINT_PATH)
-            return [], 0
-        vectors = list(data["vectors"])
-        start_index = int(data["next_index"])
-        cli_art.console.print(
-            f"   {theme.colorize_icon('resume')}  Resuming from checkpoint: "
-            f"{start_index} skill names already embedded.",
-            soft_wrap=True,
-        )
-        return vectors, start_index
-    return [], 0
-
-
-def save_checkpoint(vectors: list, next_index: int, names_sha_value: str):
+def save_checkpoint(next_index: int, names_sha_value: str):
+    """Records progress (names with a vector so far); resuming itself comes
+    from the cache."""
     np.savez(
         CHECKPOINT_PATH,
-        vectors=np.array(vectors, dtype=np.float32),
         next_index=np.array(next_index),
         names_sha=np.array(names_sha_value),
     )
+
+
+def index_is_current(names: list) -> bool:
+    """True when the saved matrix was built from exactly these names."""
+    try:
+        with open(META_PATH, "r", encoding="utf-8") as f:
+            meta = json.load(f)
+    except (OSError, ValueError):
+        return False
+    return meta.get("names_sha") == _names_sha(names) and os.path.exists(NPY_PATH)
 
 
 def main():
@@ -151,39 +140,38 @@ def main():
     )
     current_sha = _names_sha(names)
 
-    vectors, start_index = load_checkpoint(current_sha)
+    cache = vector_cache(os.path.dirname(NPY_PATH))
+    if index_is_current(names):
+        import embed_bullet_bank
 
-    remaining = total - start_index
-    n_batches = (remaining + BATCH_SIZE - 1) // BATCH_SIZE
-    est_secs = n_batches * EMBED_SLEEP
+        embed_bullet_bank.seed_cache_from_index(cache, names, NPY_PATH)
+        cli_art.cli_info("Skill vectors already match verified_tools.json -- skipping.")
+        return
+
+    todo = cache.missing(names)
+    n_batches = (len(todo) + BATCH_SIZE - 1) // BATCH_SIZE
+    est_secs = max(n_batches - 1, 0) * EMBED_SLEEP
     cli_art.console.print(
         f"{theme.colorize_icon('build')} Embedding with {EMBED_MODEL} @ {EMBED_DIM}d",
         soft_wrap=True,
     )
     cli_art.cli_info(
-        f"Batch size: {BATCH_SIZE} names/call -> {n_batches} API calls remaining"
+        f"{len(todo)} of {total} names are new -> {n_batches} API call(s); "
+        "the rest come from the cache"
     )
     cli_art.cli_info(f"Estimated time: ~{est_secs // 60}m {est_secs % 60}s")
 
-    batch_num = 0
-    for batch_start in range(start_index, total, BATCH_SIZE):
-        batch_end = min(batch_start + BATCH_SIZE, total)
-        batch = names[batch_start:batch_end]
-        batch_num += 1
+    already = total - len(todo)
 
-        cli_art.cli_info(
-            f"Batch {batch_num}/{n_batches}  [names {batch_start+1}-{batch_end}/{total}]  "
-            f"{batch[0][:60]}"
-        )
+    def _progress(done: int, n: int) -> None:
+        cli_art.cli_info(f"Embedded {done}/{n} new name(s)")
+        save_checkpoint(already + done, current_sha)
 
-        vecs = embed_batch(batch)
-        vectors.extend(vecs)
-        save_checkpoint(vectors, batch_end, current_sha)
+    embedding_cache.embed_missing(
+        cache, todo, embed_batch, BATCH_SIZE, EMBED_SLEEP, on_batch=_progress
+    )
 
-        if batch_end < total:
-            time.sleep(EMBED_SLEEP)
-
-    matrix = np.array(vectors, dtype=np.float32)
+    matrix = cache.matrix_for(names)
     np.save(NPY_PATH, matrix)
     cli_art.console.print(
         f"\n{theme.colorize_icon('success')} Saved {matrix.shape} vector matrix -> {NPY_PATH}",
