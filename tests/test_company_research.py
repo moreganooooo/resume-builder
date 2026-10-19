@@ -515,16 +515,26 @@ class TestApplyVocabularySubstitutionsToResume(unittest.TestCase):
             "EXPERIENCE": [
                 {
                     "company": "Acme",
+                    "period": "08/2024 – Present",
                     "achievements": [
                         "Grew customers by 30%",
                         "Launched a loyalty program",
                     ],
                 },
-                {"company": "Globex", "achievements": ["Retained customers at 94%"]},
+                {
+                    "company": "Globex",
+                    "period": "2023 – Current",
+                    "achievements": ["Retained customers at 94%"],
+                },
+                {
+                    "company": "Initech",
+                    "period": "08/2016 – 08/2024",
+                    "achievements": ["Kept customers informed"],
+                },
             ],
         }
 
-    def test_substitutes_in_every_role_s_achievements(self):
+    def test_substitutes_in_every_current_role_s_achievements(self):
         result = company_research.apply_vocabulary_substitutions_to_resume(
             self._resume(), self.SUBS
         )
@@ -533,6 +543,16 @@ class TestApplyVocabularySubstitutionsToResume(unittest.TestCase):
         )
         self.assertEqual(
             result["EXPERIENCE"][1]["achievements"][0], "Retained guests at 94%"
+        )
+
+    def test_past_roles_keep_their_own_words(self):
+        # A past employer's bullets never take the target company's terms
+        # (the 2026-10-12 "Tailscalars" in an Element 8 bullet).
+        result = company_research.apply_vocabulary_substitutions_to_resume(
+            self._resume(), self.SUBS
+        )
+        self.assertEqual(
+            result["EXPERIENCE"][2]["achievements"][0], "Kept customers informed"
         )
 
     def test_leaves_untargeted_bullets_byte_identical(self):
