@@ -3,8 +3,8 @@ Quick smoke-test: calls find_company_website() and research_company_via_search()
 on a handful of companies from dom_companiestotrack.ods to verify that:
 
   1. Dom's GEMINI_API_KEY is live and search grounding works at all
-  2. Whether gemini-2.0-flash works (vs. 404ing like it does on some projects)
-  3. The Gemma 4 baseline still works as a fallback
+  2. Both Gemma 4 models still ground (they are the only free-tier models
+     with Search quota: 1,500/day; Gemini 3+ has none, 2.x is retired)
 
 Run from the repo root with Dom's profile active:
 
@@ -40,13 +40,13 @@ SAMPLE_COMPANIES = [
     "LaBella Associates",
 ]
 
-# Models to probe for grounding support.
-# gemma-4-31b-it = known working on free tier.
-# gemini-2.0-flash = has 1.5K quota shown in AI Studio but 404'd on some projects.
+# Models to probe for Google Search grounding on free-tier keys.
+# Only Gemma 4 has free Search quota now (1,500/day); Gemini 3+ has none,
+# 2.0 Flash is gone and 2.5 Flash is closed to new projects. These are the
+# same pair gemini_client's grounding fallback map alternates between.
 PROBE_MODELS = [
-    ("gemma-4-31b-it", "Gemma 4 (baseline)"),
-    ("gemini-2.0-flash", "Gemini 2.0 Flash"),
-    ("gemini-2.5-flash", "Gemini 2.5 Flash"),
+    ("gemma-4-31b-it", "Gemma 4 31B (primary)"),
+    ("gemma-4-26b-a4b-it", "Gemma 4 26B A4B (fallback)"),
 ]
 
 SEARCH_TOOL: list[dict[str, dict[str, object]]] = [{"google_search": {}}]

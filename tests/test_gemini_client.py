@@ -587,7 +587,7 @@ class TestContextCaching(unittest.TestCase):
         mock_post.return_value = _success_response()
         sys_prompt = "x" * 15000  # Less than 131072 chars (32k tokens)
         cache_name = GeminiClient._get_or_create_cache(
-            model="gemini-2.0-flash", system_instruction=sys_prompt
+            model="gemini-3.6-flash", system_instruction=sys_prompt
         )
         self.assertIsNone(cache_name)
         self.assertEqual(mock_post.call_count, 0)
@@ -604,7 +604,7 @@ class TestContextCaching(unittest.TestCase):
 
         sys_prompt = "x" * 140000
         cache_name = GeminiClient._get_or_create_cache(
-            model="gemini-2.0-flash", system_instruction=sys_prompt
+            model="gemini-3.6-flash", system_instruction=sys_prompt
         )
         self.assertEqual(cache_name, "cachedContents/sample-cache-123")
         self.assertEqual(mock_post.call_count, 1)
@@ -633,7 +633,7 @@ class TestContextCaching(unittest.TestCase):
 
         sys_prompt = "x" * 140000
         text, usage = GeminiClient.generate(
-            model="gemini-2.0-flash",
+            model="gemini-3.6-flash",
             system_instruction=sys_prompt,
             contents="test prompt",
         )
