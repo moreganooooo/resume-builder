@@ -23,13 +23,37 @@ structured results, and an existing key should not be thrown away. This
 is the no-key path, which is now the default one.
 """
 
+import json
 import logging
 import os
 import sys
+import urllib.parse
+import urllib.request
 
 # Sweeps run sequentially through scan_ats.py's own loop, so this is a
 # per-call cap rather than a global budget.
 DEFAULT_MAX_RESULTS = 20
+
+# ddgs tries its enabled engines in a random order (ddgs 9.15: brave,
+# duckduckgo, mojeek, startpage, yahoo, wikipedia, grokipedia; its google,
+# yandex and bing engines ship disabled), and some draws hand back relative
+# "/go/v1/..." redirect stubs instead of real URLs, which websearch.mjs's
+# `new URL()` dropped without a word: a sweep that "found 20 links" yielded
+# nothing. So stubs are filtered here, and a query with nothing usable gets
+# one more draw. Measured 2026-12-16 on 14 live queries (10 sweeps, 4
+# company-site lookups): one draw found usable links for 7 and 9 of them on
+# two runs; the two runs together covered 12.
+DRAWS = 2
+
+# Optional self-hosted metasearch backend. Set in the profile's .env to a
+# search endpoint that speaks SearXNG's JSON format, e.g.
+#   RESUME_SEARCH_URL=http://127.0.0.1:4444/api/search   (degoog, with its
+#                                                         SearXNG API on)
+#   RESUME_SEARCH_URL=http://127.0.0.1:8888/search       (SearXNG/SimpleXNG)
+# It is tried first; ddgs remains the fallback whenever it is down, errors,
+# or returns nothing usable, so a stopped server never empties a scan.
+SEARCH_URL_ENV = "RESUME_SEARCH_URL"
+SEARCH_URL_TIMEOUT = 30
 
 
 # Opt-in escape hatch for tests that deliberately exercise this function
@@ -67,6 +91,50 @@ def search(query: str, max_results: int = DEFAULT_MAX_RESULTS) -> list:
         return []
     if _blocked_under_tests():
         return []
+    search_url = os.environ.get(SEARCH_URL_ENV, "").strip()
+    if search_url:
+        results = _search_searxng(search_url, query, max_results)
+        if results:
+            return results
+    return _search_ddgs(query, max_results)
+
+
+def _search_searxng(search_url: str, query: str, max_results: int) -> list:
+    """One query against a SearXNG-format JSON endpoint. Never raises."""
+    if not search_url.startswith(("http://", "https://")):
+        logging.warning(
+            f"websearch: {SEARCH_URL_ENV} must be an http(s) URL; using ddgs"
+        )
+        return []
+    url = f"{search_url}?{urllib.parse.urlencode({'q': query, 'format': 'json'})}"
+    try:
+        request = urllib.request.Request(url, headers={"Accept": "application/json"})
+        with urllib.request.urlopen(  # nosec B310 -- scheme checked above
+            request, timeout=SEARCH_URL_TIMEOUT
+        ) as response:
+            payload = json.load(response)
+    except Exception as e:
+        logging.warning(
+            f"websearch: {search_url} failed for {query!r} -- {e}; using ddgs"
+        )
+        return []
+    rows = [
+        {"href": row.get("url"), "title": row.get("title"), "body": row.get("content")}
+        for row in payload.get("results") or []
+        if isinstance(row, dict)
+    ]
+    results = _usable(rows)[:max_results]
+    if not results:
+        down = payload.get("unresponsive_engines") or []
+        logging.warning(
+            f"websearch: {search_url} had no results for {query!r}"
+            + (f" (unresponsive: {down})" if down else "")
+            + "; using ddgs"
+        )
+    return results
+
+
+def _search_ddgs(query: str, max_results: int) -> list:
     try:
         from ddgs import DDGS
     except ImportError:
@@ -76,17 +144,28 @@ def search(query: str, max_results: int = DEFAULT_MAX_RESULTS) -> list:
         )
         return []
 
-    try:
-        rows = list(DDGS().text(query, max_results=max_results))
-    except Exception as e:
-        logging.error(f"websearch_ddg: search failed for {query!r} -- {e}")
-        return []
+    failure = None
+    for _ in range(DRAWS):
+        try:
+            rows = list(DDGS().text(query, max_results=max_results, backend="auto"))
+        except Exception as e:  # ddgs raises even for "No results found."
+            failure = e
+            continue
+        results = _usable(rows)
+        if results:
+            return results
+    if failure is not None:
+        logging.error(f"websearch_ddg: search failed for {query!r} -- {failure}")
+    return []
 
+
+def _usable(rows: list) -> list:
+    """ddgs rows mapped to the Brave shape, keeping only absolute URLs."""
     results = []
     for row in rows:
         url = (row.get("href") or "").strip()
         title = (row.get("title") or "").strip()
-        if not url or not title:
+        if not url.startswith(("http://", "https://")) or not title:
             continue
         results.append(
             {

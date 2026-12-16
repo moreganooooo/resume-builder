@@ -45,7 +45,7 @@ Our aggregator is designed to sweep multiple public and private channels simulta
 * **JobRight Scanner:** Scrapes highly targeted job feeds using persistent cookie-token headers.
 * **Indeed Scanner:** Full job descriptions for local roles via JobSpy, with no API key required. Deliberately the only JobSpy site enabled — ZipRecruiter, Glassdoor and Google Jobs were each tested and are blocked or broken upstream (see the FAQ).
 * **USAJOBS Scanner:** Federal postings with complete descriptions; needs a free key *and* your registered email.
-* **Websearch Sweeps:** Backed by DuckDuckGo (no key) since Brave's free tier became metered. Brave is still used automatically if `BRAVE_API_KEY` is set.
+* **Websearch Sweeps:** Backed by DuckDuckGo (no key) since Brave's free tier became metered. Brave is still used automatically if `BRAVE_API_KEY` is set. With `RESUME_SEARCH_URL` set, a self-hosted degoog or SearXNG server is tried before DuckDuckGo.
 * **Custom RSS Feeds:** Parses arbitrary custom RSS feeds (e.g., Y Combinator, corporate careers RSS) directly in Python.
 * **Customizing Search Queries:** In-program forms let you add, edit, or delete job board configurations, custom search queries, and keywords without opening a text editor.
 
