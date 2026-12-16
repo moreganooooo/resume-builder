@@ -1,3 +1,4 @@
+import io
 import json
 import sys
 import tempfile
@@ -356,6 +357,54 @@ class TestDecisionsBenchmark(unittest.TestCase):
             summary["blockers"]["years_or_degree"]["control"]["false_positives"],
             ["one"],
         )
+
+    def test_labels_option_reads_sibling_source_and_records_file(self):
+        seen = []
+
+        def evaluate(engine, path, questions, policy, as_of):
+            seen.append(path.read_text(encoding="utf-8"))
+            return {
+                "control_scores": dict.fromkeys(bench.METRICS, 4),
+                "decision_scores": dict.fromkeys(bench.METRICS, 3),
+                "control_blockers": dict.fromkeys(bench.BLOCKER_LABELS, "flagged"),
+                "decision_blockers": dict.fromkeys(bench.BLOCKER_LABELS, "flagged"),
+            }
+
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            labels = root / "fresh.csv"
+            labels.write_text(
+                "job_id,title,company,stratum,label,field_domain_label\n"
+                "two,Role,Example,neither,blocks,blocks\n"
+                "three,Role,Example,neither,,\n",
+                encoding="utf-8",
+            )
+            (root / "fresh_source.json").write_text(
+                '{"two":{"raw_text":"Fresh posting"}}', encoding="utf-8"
+            )
+            output = root / "report.json"
+            args = ["--profile", "morgan", "--holdout", "--labels", str(labels)]
+            with (
+                patch.object(bench.profile_paths, "set_active_profile"),
+                patch.object(bench.blockers, "_holdout_paths") as original,
+                patch.object(
+                    bench.gemini_client, "api_keys", return_value=["fictional"]
+                ),
+                patch.object(orchestrator, "ResumeEngine", return_value=self.engine),
+                patch.object(bench, "_run_pair", side_effect=evaluate),
+                patch("builtins.print"),
+            ):
+                self.assertEqual(bench.main([*args, "--output", str(output)]), 0)
+                original.assert_not_called()
+                with (
+                    self.assertRaises(SystemExit),
+                    patch("sys.stderr", new_callable=io.StringIO),
+                ):
+                    bench.main(["--profile", "morgan", "--labels", str(labels)])
+            report = json.loads(output.read_text(encoding="utf-8"))
+
+        self.assertEqual(seen, ["Fresh posting"])  # the unlabeled row is skipped
+        self.assertEqual(report["config"]["labels"], "fresh.csv")
 
     def test_field_domain_verdict_pooling_and_asymmetric_cutoffs(self):
         import compare_decision_field_domain as fd_bench

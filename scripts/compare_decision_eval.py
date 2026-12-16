@@ -877,7 +877,13 @@ def _postings(args) -> list[tuple[dict, bytes]]:
             for path in bench._resolve_paths(args.paths, args.profile)
         ]
 
-    labels_path, sources_path = blockers._holdout_paths(args.profile)
+    if args.labels:
+        # A later labeled sample keeps its postings beside it:
+        # <name>.csv pairs with <name>_source.json.
+        labels_path = str(args.labels)
+        sources_path = str(args.labels.with_name(f"{args.labels.stem}_source.json"))
+    else:
+        labels_path, sources_path = blockers._holdout_paths(args.profile)
     for path in (labels_path, sources_path):
         if not Path(path).is_file():
             raise FileNotFoundError(
@@ -926,6 +932,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Use labeled postings for both comparisons",
     )
+    parser.add_argument(
+        "--labels",
+        type=Path,
+        help="With --holdout, read this labeled CSV (and its <name>_source.json) "
+        "instead of the profile's original holdout",
+    )
     parser.add_argument("--limit", type=int, help="Limit the number of postings")
     parser.add_argument(
         "--offset",
@@ -959,6 +971,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.holdout and args.paths:
         parser.error("Choose --holdout or posting files")
+    if args.labels and not args.holdout:
+        parser.error("--labels needs --holdout")
     if args.limit is not None and args.limit < 1:
         parser.error("--limit must be positive")
     if args.offset < 0:
@@ -1011,6 +1025,7 @@ def main(argv: list[str] | None = None) -> int:
         "decision_model": MODEL,
         "ranking_method": "replace_numeric_subscores_only",
         "holdout": args.holdout,
+        **({"labels": args.labels.name} if args.labels else {}),
         "rubric_sha256": hashlib.sha256(
             (json.dumps(questions, sort_keys=True) + policy).encode()
         ).hexdigest(),
