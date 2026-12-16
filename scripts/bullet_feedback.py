@@ -70,7 +70,7 @@ FIELDNAMES = [
 
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
-from rewrite_bullets import decide_action  # reuse the bank's one keeper bar
+from rewrite_bullets import is_keeper  # reuse the bank's one keeper bar
 
 _seen_bullets = None  # lazily loaded, module-level cache for this process
 
@@ -135,11 +135,7 @@ def queue_accepted_rewrite(
         _ensure_schema(path)
         _seen_bullets = _load_known_bullets(path)
 
-    passes_keeper_bar = (
-        decide_action(critique) == "KEEP"
-        and str(critique.get("manager_test", "")).strip().upper() == "PASS"
-    )
-    if not passes_keeper_bar:
+    if not is_keeper(critique):
         return False
 
     final_text = rewritten_bullet.strip()

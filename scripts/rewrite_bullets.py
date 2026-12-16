@@ -120,6 +120,7 @@ KB_DIR = profile_paths.kb_dir()
 RULES_DIR = os.path.join(PROJECT_ROOT, "resume-engine", "rules")
 SCORING_DIR = os.path.join(PROJECT_ROOT, "resume-engine", "scoring")
 
+import decision_scoring  # noqa: E402
 import gemini_client  # noqa: E402
 
 # orchestrator.py lives in the same scripts/ directory as this file.
@@ -160,15 +161,16 @@ KB_VOICE_ANCHORS = os.path.join(KB_DIR, "voice-anchors.md")
 #   after MAX_REWRITE_PARSE_FAILURES consecutive parse failures on a single
 #   bullet. Reliable JSON compliance as a safety net.
 #
-# SCORE_MODEL: gemini-3.1-flash-lite — scoring calls are lower-volume
-#   (one per rewrite attempt) and need strict JSON compliance with a
-#   7-field schema. Flash-lite handles this cleanly within free-tier limits.
-#   Never 3.5-flash-lite, including via fallback (SCORING_FALLBACKS): its
-#   scores drifted well past run-to-run noise (2026-09-15).
+# SCORE_MODEL: gemini-decision-1 (2026-12-16) -- typed questions answered
+#   with probabilities, no text. It replaced gemini-3.1-flash-lite after the
+#   line-set comparison; see decision_scoring.py for the evidence, the
+#   believability cutoff, and how older 3.1 Flash-Lite scores are handled.
+#   No fallback model: a scorer on another scale would decide keep or
+#   rewrite against the wrong cutoff, so a failed call raises instead.
 # ---------------------------------------------------------------------------
 REWRITE_MODEL = "gemma-4-31b-it"
 REWRITE_FALLBACK_MODEL = "gemini-3.5-flash-lite"
-SCORE_MODEL = "gemini-3.1-flash-lite"
+SCORE_MODEL = decision_scoring.MODEL
 MAX_ATTEMPTS = 3
 MAX_REWRITE_PARSE_FAILURES = 2
 GEMMA_MINIMAL_JSON = True
@@ -217,6 +219,7 @@ SCORE_COLS = [
     "clarity_score",
     "ats_value",
     "manager_test",
+    "score_model",
 ]
 NUMERIC_SCORE_COLS = [
     "accuracy_score",
@@ -224,7 +227,7 @@ NUMERIC_SCORE_COLS = [
     "clarity_score",
     "ats_value",
 ]
-STRING_SCORE_COLS = ["manager_test", "weaknesses"]
+STRING_SCORE_COLS = ["manager_test", "weaknesses", "score_model"]
 
 DONE_STATUSES = {"KEEP", "MANUAL"}
 MAX_CLAIMS_ROWS = 12
@@ -1975,29 +1978,16 @@ def score_bullet(
             "manager_test": "PASS",
             "weaknesses": "",
             "score_notes": "dry-run",
+            "score_model": SCORE_MODEL,
         }
 
-    raw, _ = GeminiClient.generate(
-        model=SCORE_MODEL,
-        system_instruction=score_system,
-        contents=(
-            f"--- BULLET ---\n{bullet}\n\n"
-            f"--- ROLE / COMPANY (context only -- flag if the bullet redundantly restates this) ---\n{role_company}\n\n"
-            f"--- TARGET PERSONA ---\n{persona_context(tags)}\n\n"
-            "Score this bullet. Respond with JSON only."
-        ),
-        temperature=0.0,
-        response_schema=ScoreOutputSchema,
-        fallbacks=SCORING_FALLBACKS,
+    scores = decision_scoring.score(
+        bullet, role_company, persona_context(tags), score_system
     )
-    data = GeminiClient.parse_json(raw)
     time.sleep(SLEEP_BETWEEN_SCORES)
-
-    mgr = str(data.get("manager_test", "")).strip().upper()
-    data["manager_test"] = mgr if mgr in ("PASS", "FAIL") else "FAIL"
-    for col in ["accuracy_score", "believability_score", "clarity_score", "ats_value"]:
-        data[col] = pd.to_numeric(data.get(col, 0), errors="coerce")
-    return data
+    for col in NUMERIC_SCORE_COLS:
+        scores[col] = pd.to_numeric(scores.get(col), errors="coerce")
+    return scores
 
 
 def _is_meaningful_weakness(text: str) -> bool:
@@ -2013,6 +2003,15 @@ def _is_meaningful_weakness(text: str) -> bool:
 
 
 def decide_action(scores: dict) -> str:
+    """KEEP / REVIEW / REWRITE / NEEDS_AUDIT.
+
+    Decision 1 scores (score_model set) use decision_scoring.decide(); the
+    thresholds below are for the bank's older 3.1 Flash-Lite scores, which
+    sit on a different scale and carry no score_model.
+    """
+    if decision_scoring.is_decision_scored(scores):
+        return decision_scoring.decide(scores)
+
     # Lazy pandas -- see _LAZY_HEAVY_DEPS at the top of this module.
     import pandas as pd
 
@@ -2051,6 +2050,10 @@ def decide_action(scores: dict) -> str:
 
 
 def is_keeper(scores: dict) -> bool:
+    """Decision 1's manager test barely separated true from false bullets
+    (0.55), so for its scores the believability cutoff alone decides."""
+    if decision_scoring.is_decision_scored(scores):
+        return decide_action(scores) == "KEEP"
     return (
         decide_action(scores) == "KEEP"
         and str(scores.get("manager_test", "")).strip().upper() == "PASS"
@@ -2063,7 +2066,22 @@ def best_version(
     rewritten_bullet: str,
     rewritten_scores: dict,
 ) -> tuple:
+    decision_pair = [
+        decision_scoring.is_decision_scored(s)
+        for s in (original_scores, rewritten_scores)
+    ]
+    if decision_pair[0] != decision_pair[1]:
+        # Different scales; process_bullet rescores the original first.
+        raise ValueError("best_version() needs both versions scored by the same model")
+    margin = (
+        decision_scoring.REWRITE_WIN_MARGIN
+        if decision_pair[0]
+        else VOICE_CONSERVATION_MARGIN
+    )
+
     def composite(s):
+        if decision_pair[0]:
+            return decision_scoring.composite(s)
         # Lazy pandas -- see _LAZY_HEAVY_DEPS at the top of this module.
         import pandas as pd
 
@@ -2098,10 +2116,7 @@ def best_version(
         return original_bullet, original_scores
     if original_anchors and not rewrite_anchors:
         return rewritten_bullet, rewritten_scores
-    if (
-        composite(rewritten_scores)
-        >= composite(original_scores) + VOICE_CONSERVATION_MARGIN
-    ):
+    if composite(rewritten_scores) >= composite(original_scores) + margin:
         return rewritten_bullet, rewritten_scores
     return original_bullet, original_scores
 
@@ -2121,6 +2136,7 @@ KEEPER_COLS = [
     "ats_value",
     "manager_test",
     "weaknesses",
+    "score_model",
     "source",
     "rewrite_attempts",
     "rewrite_reasoning",
@@ -2402,7 +2418,6 @@ def process_bullet(
 
     original_bullet = str(row["Bullet Point"]).strip()
     tags = str(row.get("Tags", ""))
-    weaknesses = str(row.get("weaknesses", ""))
     role_company = str(row.get("Role / Company", ""))
     original_scores = {col: row.get(col) for col in SCORE_COLS + ["weaknesses"]}
 
@@ -2410,6 +2425,36 @@ def process_bullet(
     kb_context_full = kb.context_block_for_bullet(role_company, tags)
     # What a rewrite's numbers may be traced to -- see foreign_numbers().
     scoped_context = kb.company_scoped_context(role_company, tags)
+
+    if not decision_scoring.is_decision_scored(original_scores):
+        # The bank's stored scores came from 3.1 Flash-Lite, on another
+        # scale; best_version() needs the original scored the same way as
+        # each rewrite it is compared against.
+        original_scores = score_bullet(
+            original_bullet,
+            tags,
+            score_system,
+            role_company=role_company,
+            dry_run=dry_run,
+        )
+        if not dry_run and is_keeper(original_scores):
+            # Queued by the old scorer, cleared by this one: keep the bank's
+            # own words. Rewriting it could only trade them for a version
+            # that clears the same bar, possibly with a lower score.
+            cli_art.console.print(
+                f"   {theme.colorize_icon('success')} Original clears the keeper bar on rescore; kept as written.",
+                soft_wrap=True,
+            )
+            return {
+                "final_bullet": original_bullet,
+                "rewrite_status": "KEEP",
+                "rewrite_attempts": 0,
+                "rewrite_reasoning": "Kept as written: cleared the keeper bar on a Decision 1 rescore.",
+                "context_gaps": "",
+                "source": "original",
+                **{col: original_scores.get(col, "") for col in SCORE_COLS},
+                "weaknesses": original_scores.get("weaknesses", ""),
+            }
 
     current_bullet = original_bullet
     current_scores = original_scores.copy()
@@ -2554,7 +2599,7 @@ def process_bullet(
         )
         cli_art.console.print()
 
-        if action == "KEEP" and new_scores.get("manager_test", "").upper() == "PASS":
+        if is_keeper(new_scores):
             return {
                 "final_bullet": rewritten,
                 "rewrite_status": "KEEP",
@@ -2719,6 +2764,7 @@ def main():
             "rewrite_attempts",
             "rewrite_reasoning",
             "context_gaps",
+            "score_model",
         ]:
             if col not in df_out.columns:
                 df_out[col] = ""

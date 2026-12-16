@@ -131,6 +131,7 @@ RULES_DIR = os.path.join(PROJECT_ROOT, "resume-engine", "rules")
 SCORING_DIR = os.path.join(PROJECT_ROOT, "resume-engine", "scoring")
 
 # Import shared logic from rewrite_bullets.py — no duplication.
+import decision_scoring  # noqa: E402
 from rewrite_bullets import (
     KEEPER_COLS,
     NUMERIC_SCORE_COLS,
@@ -490,8 +491,20 @@ def _has_scores(row: pd.Series) -> bool:
     return False
 
 
+def _needs_rescore(row: pd.Series) -> bool:
+    """Unscored, or not passing: manager test FAIL for the older 3.1
+    Flash-Lite scores, below the believability cutoff for Decision 1's."""
+    if not _has_scores(row):
+        return True
+    if decision_scoring.is_decision_scored(row):
+        return decision_scoring.decide(row) != "KEEP"
+    return str(row.get("manager_test", "")).strip().upper() != "PASS"
+
+
 def _composite(row: pd.Series) -> float:
     """Mirror of rewrite_bullets.best_version() composite logic."""
+    if decision_scoring.is_decision_scored(row):
+        return decision_scoring.composite(row)
     numeric = sum(
         pd.to_numeric(row.get(c, 0), errors="coerce") or 0
         for c in ["accuracy_score", "believability_score", "clarity_score", "ats_value"]
@@ -503,17 +516,17 @@ def _composite(row: pd.Series) -> float:
 def _audit_status(row: pd.Series) -> str:
     """Classify a keeper row after scoring."""
     mgr = str(row.get("manager_test", "")).strip().upper()
-    action = decide_action(
-        {
-            "accuracy_score": row.get("accuracy_score"),
-            "believability_score": row.get("believability_score"),
-            "clarity_score": row.get("clarity_score"),
-            "ats_value": row.get("ats_value"),
-            "manager_test": mgr,
-            "weaknesses": row.get("weaknesses", ""),
-        }
-    )
-    if action == "KEEP" and mgr == "PASS":
+    scores = {
+        "accuracy_score": row.get("accuracy_score"),
+        "believability_score": row.get("believability_score"),
+        "clarity_score": row.get("clarity_score"),
+        "ats_value": row.get("ats_value"),
+        "manager_test": mgr,
+        "weaknesses": row.get("weaknesses", ""),
+        "score_model": row.get("score_model", ""),
+    }
+    action = decide_action(scores)
+    if is_keeper(scores):
         return "CLEAN"
     if action in ("REWRITE", "REVIEW"):
         return "NEEDS_REWRITE"
@@ -642,11 +655,7 @@ def stage1_audit_keepers(
             f"{theme.colorize_icon('discovery')} Loading from keepers-audited.csv: trusting existing CLEAN rows."
         )
     else:
-        needs_score_mask = df_keepers.apply(
-            lambda r: not _has_scores(r)
-            or str(r.get("manager_test", "")).strip().upper() != "PASS",
-            axis=1,
-        )
+        needs_score_mask = df_keepers.apply(_needs_rescore, axis=1)
         already_clean_mask = ~needs_score_mask
 
     to_score = df_keepers[needs_score_mask]

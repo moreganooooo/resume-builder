@@ -12,6 +12,7 @@ SCRIPTS_DIR = os.path.join(
 sys.path.insert(0, SCRIPTS_DIR)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import rewrite_bullets  # noqa: E402
 from rewrite_bullets import (  # noqa: E402
     KB_DIR,
     MAX_GEMMA_FILTER_ROWS,
@@ -574,39 +575,127 @@ class TestBestVersionVoiceConservationMargin(unittest.TestCase):
         self.assertEqual(scores, big_win)
 
 
+def _decision_answers(believability_level=4, problem="none"):
+    """A complete Decision 1 answers payload; levels are 0-4 indexes."""
+
+    def score(level):
+        probs = {str(i): 0.0 for i in range(5)}
+        probs[str(level)] = 1.0
+        return {"type": "score", "probabilities": probs, "confidence": 1.0}
+
+    return {
+        "answers": {
+            "accuracy_score": score(4),
+            "believability_score": score(believability_level),
+            "clarity_score": score(3),
+            "ats_value": score(2),
+            "manager_test": {
+                "type": "choice",
+                "choice": "PASS",
+                "probabilities": {"PASS": 0.8, "FAIL": 0.2},
+            },
+            "main_problem": {"type": "choice", "choice": problem},
+        }
+    }
+
+
+@patch("rewrite_bullets.time.sleep", lambda *a, **kw: None)
 class TestScoreBulletSendsRoleCompanyContext(unittest.TestCase):
     # Regression coverage: score_bullet() used to send only the bullet
-    # text and a tag-derived persona -- with no company context at all,
-    # the scoring model had no way to know a bullet was restating its own
+    # text and tag-derived persona -- no company context at all, so the
+    # scoring model had no way to know a bullet was restating its own
     # employer's name, even with the redundancy rule now in its prompt.
 
-    @patch("rewrite_bullets.GeminiClient.generate")
-    def test_role_company_appears_in_the_scoring_payload(self, mock_generate):
-        mock_generate.return_value = (
-            '{"accuracy_score": 90, "believability_score": 90, '
-            '"clarity_score": 90, "ats_value": 90, "manager_test": "PASS", '
-            '"weaknesses": "None"}',
-            {},
-        )
+    @patch("decision_scoring.request")
+    def test_role_company_appears_in_the_scoring_payload(self, mock_request):
+        mock_request.return_value = _decision_answers()
         score_bullet(
             "Built a complete brand identity from scratch.",
             tags="[brand]",
             score_system="system prompt",
             role_company="Acme Corp",
         )
-        sent_contents = mock_generate.call_args.kwargs["contents"]
-        self.assertIn("Acme Corp", sent_contents)
+        self.assertIn("Acme Corp", mock_request.call_args.args[0])
 
-    @patch("rewrite_bullets.GeminiClient.generate")
-    def test_missing_role_company_defaults_to_empty_not_a_crash(self, mock_generate):
-        mock_generate.return_value = (
-            '{"accuracy_score": 90, "believability_score": 90, '
-            '"clarity_score": 90, "ats_value": 90, "manager_test": "PASS", '
-            '"weaknesses": "None"}',
-            {},
-        )
+    @patch("decision_scoring.request")
+    def test_missing_role_company_defaults_to_empty_not_a_crash(self, mock_request):
+        mock_request.return_value = _decision_answers()
         score_bullet("A bullet.", tags="[brand]", score_system="system prompt")
-        mock_generate.assert_called_once()
+        mock_request.assert_called_once()
+
+
+@patch("rewrite_bullets.time.sleep", lambda *a, **kw: None)
+class TestDecisionScoring(unittest.TestCase):
+    """score_bullet() on Decision 1 and how its scores are judged."""
+
+    @patch("decision_scoring.request")
+    def test_scores_are_tagged_and_mapped_to_0_100(self, mock_request):
+        mock_request.return_value = _decision_answers(3, "inflated_ownership")
+        scores = score_bullet("Managed a pod.", tags="", score_system="rules")
+        self.assertEqual(scores["score_model"], "gemini-decision-1")
+        self.assertEqual(scores["believability_score"], 75.0)
+        self.assertEqual(scores["accuracy_score"], 100.0)
+        self.assertEqual(scores["main_problem"], "inflated_ownership")
+        self.assertIn("Ownership", scores["weaknesses"])
+
+    @patch("decision_scoring.request", side_effect=ValueError("no answer"))
+    def test_a_failed_call_raises_instead_of_defaulting(self, _):
+        with self.assertRaises(ValueError):
+            score_bullet("A bullet.", tags="", score_system="rules")
+
+    def test_decision_scores_use_the_believability_cutoff(self):
+        import decision_scoring
+
+        cutoff = decision_scoring.BELIEVABILITY_CUTOFF
+        tagged = {"score_model": "gemini-decision-1", "manager_test": "FAIL"}
+        self.assertEqual(
+            rewrite_bullets.decide_action({**tagged, "believability_score": cutoff}),
+            "KEEP",
+        )
+        self.assertEqual(
+            rewrite_bullets.decide_action(
+                {**tagged, "believability_score": cutoff - 1}
+            ),
+            "REWRITE",
+        )
+        # Manager test FAIL doesn't block a Decision 1 keeper.
+        self.assertTrue(
+            rewrite_bullets.is_keeper({**tagged, "believability_score": 90})
+        )
+
+    def test_untagged_scores_keep_the_old_thresholds(self):
+        old = {
+            "accuracy_score": 95,
+            "believability_score": 70,
+            "clarity_score": 95,
+            "ats_value": 90,
+            "manager_test": "PASS",
+            "weaknesses": "",
+        }
+        self.assertEqual(rewrite_bullets.decide_action(old), "REWRITE")
+
+    def test_best_version_compares_believability_with_a_margin(self):
+        import decision_scoring
+
+        margin = decision_scoring.REWRITE_WIN_MARGIN
+        base = {"score_model": "gemini-decision-1", "believability_score": 50}
+        close = {**base, "believability_score": 50 + margin - 1}
+        clear = {**base, "believability_score": 50 + margin}
+        self.assertEqual(
+            rewrite_bullets.best_version("orig", base, "new", close)[0], "orig"
+        )
+        self.assertEqual(
+            rewrite_bullets.best_version("orig", base, "new", clear)[0], "new"
+        )
+
+    def test_best_version_refuses_mixed_scales(self):
+        with self.assertRaises(ValueError):
+            rewrite_bullets.best_version(
+                "orig",
+                {"believability_score": 90, "manager_test": "PASS"},
+                "new",
+                {"score_model": "gemini-decision-1", "believability_score": 90},
+            )
 
 
 class TestFilterProjectsByEmployer(unittest.TestCase):
@@ -737,14 +826,15 @@ class TestRewriteEvidenceGuard(unittest.TestCase):
                 {},
             ),
         ]
-        mock_score.return_value = {
-            "accuracy_score": 95,
-            "believability_score": 95,
-            "clarity_score": 95,
-            "ats_value": 90,
+        tagged = {
+            "score_model": "gemini-decision-1",
             "manager_test": "PASS",
             "weaknesses": "",
         }
+        mock_score.side_effect = [
+            {**tagged, "believability_score": 40},  # the original, rescored
+            {**tagged, "believability_score": 95},  # the clean rewrite
+        ]
         result = process_bullet(
             self.row,
             self.kb,
@@ -758,10 +848,41 @@ class TestRewriteEvidenceGuard(unittest.TestCase):
             result["final_bullet"],
             "Evaluated 40 AI-generated sales reviews for accuracy.",
         )
+        # One score for the rewrite, plus one for the original: this row
+        # carries no Decision 1 scores, so best_version() needs it rescored.
         self.assertEqual(
-            mock_score.call_count, 1
+            mock_score.call_count, 2
         )  # the borrowed version is never scored
         self.assertIn("1578", mock_generate.call_args_list[1].kwargs["contents"])
+
+    @patch("rewrite_bullets.time.sleep", lambda *a, **kw: None)
+    @patch("rewrite_bullets.score_bullet")
+    @patch("rewrite_bullets.GeminiClient.generate")
+    def test_original_that_clears_the_bar_on_rescore_is_kept_as_written(
+        self, mock_generate, mock_score
+    ):
+        # Queued by the old scorer, cleared by Decision 1: no rewrite at all,
+        # so a lower-scoring rewrite can't replace the bank's own words.
+        mock_score.return_value = {
+            "score_model": "gemini-decision-1",
+            "believability_score": 83.4,
+            "manager_test": "FAIL",
+            "weaknesses": "",
+        }
+        result = process_bullet(
+            self.row,
+            self.kb,
+            rewrite_system="sys",
+            rewrite_system_gemma="sys-g",
+            score_system="score-sys",
+            dry_run=False,
+        )
+        self.assertEqual(result["rewrite_status"], "KEEP")
+        self.assertEqual(result["source"], "original")
+        self.assertEqual(result["final_bullet"], str(self.row["Bullet Point"]).strip())
+        self.assertEqual(result["rewrite_attempts"], 0)
+        mock_generate.assert_not_called()
+        mock_score.assert_called_once()
 
 
 class TestProcessBulletGemmaHandoff(unittest.TestCase):
@@ -796,10 +917,13 @@ class TestProcessBulletGemmaHandoff(unittest.TestCase):
                 "Tags": "[content]",
                 "weaknesses": "",
                 "accuracy_score": None,
-                "believability_score": None,
+                # Already Decision 1-scored and below the cutoff, so the
+                # original isn't rescored and every attempt here is a rewrite.
+                "believability_score": 40,
                 "clarity_score": None,
                 "ats_value": None,
                 "manager_test": None,
+                "score_model": "gemini-decision-1",
             }
         )
 

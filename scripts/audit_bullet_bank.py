@@ -15,11 +15,12 @@ load_dotenv(profile_paths.env_path())
 
 import bullet_bank_state
 import cli_art
-import theme
-from atomic_write import atomic_write
 
 # Import shared objects from orchestrator
-from orchestrator import SCORING_FALLBACKS, CritiqueSchema, GeminiClient, ResumeEngine
+import decision_scoring
+import theme
+from atomic_write import atomic_write
+from orchestrator import ResumeEngine
 
 SLEEP = (
     0
@@ -42,30 +43,33 @@ def detect_bullet_col(columns):
     return None
 
 
+def _score_context() -> tuple[str, str]:
+    """(scoring rules, persona) for Decision 1.
+
+    The same rules and persona as the rewrite loop's score_bullet(), so a
+    bank score and a rewrite score share one scale and one keep/rewrite
+    cutoff (decision_scoring.py). The older critique_bullet.md prompt fed
+    3.1 Flash-Lite, which no longer scores bullets.
+    """
+    import contextlib
+    import io
+
+    import rewrite_bullets
+
+    with contextlib.redirect_stdout(io.StringIO()):
+        _, _, score_system = rewrite_bullets.build_system_prompts(
+            rewrite_bullets.RulesBundle(
+                rewrite_bullets.RULES_DIR, rewrite_bullets.SCORING_DIR
+            ),
+            rewrite_bullets.KnowledgeBase(),
+        )
+    return score_system, rewrite_bullets.persona_context("")
+
+
 def run_audit(csv_path=None, out_path=None, sleep_seconds=SLEEP):
     """Audits clean bullet bank CSV and writes audited results with manager_test scores."""
     engine = ResumeEngine()
-    critique_prompt = engine.load_prompt("critique_bullet.md")
-    manager_test_rules = json.dumps(
-        engine.load_yaml(engine.scoring_dir, "manager_test.yaml")
-    )
-    believability_rules = json.dumps(
-        engine.load_yaml(engine.scoring_dir, "believability.yaml")
-    )
-    redundancy_rules = json.dumps(
-        engine.load_yaml(engine.rules_dir, "style_rules.yaml").get(
-            "redundancy_rules", {}
-        )
-    )
-
-    critique_system = (
-        f"\n\n{critique_prompt}"
-        f"\n\nRULES:\n{manager_test_rules}"
-        f"\n\nBELIEVABILITY RULES:\n{believability_rules}"
-        f"\n\nREDUNDANCY RULES (the bullet's own Role/Company is provided in the input -- "
-        f"flag it if the bullet's text restates that SAME company's name, or includes an "
-        f"unneeded specific calendar month/season + year):\n{redundancy_rules}"
-    )
+    score_system, persona = _score_context()
 
     if csv_path is None:
         csv_path = os.path.join(engine.kb_dir, "bullet-bank-clean.csv")
@@ -136,29 +140,23 @@ def run_audit(csv_path=None, out_path=None, sleep_seconds=SLEEP):
         cli_art.cli_info(f"[{i+1}/{total}] {bullet[:60]}...")
 
         try:
-            critique_text, usage = GeminiClient.generate(
-                # Scores, so never 3.5-flash-lite -- as primary or via
-                # fallback (gemini_client.SCORING_FALLBACKS).
-                model="gemini-3.1-flash-lite",
-                fallbacks=SCORING_FALLBACKS,
-                system_instruction=critique_system,
-                contents=(
-                    f"--- BULLET ---\n{bullet}\n\n"
-                    f"--- ROLE / COMPANY (context only -- flag if the bullet redundantly restates this) ---\n{role_company}"
-                ),
-                response_schema=CritiqueSchema,
-                temperature=0.0,
-            )
-            data = GeminiClient.parse_json(critique_text)
+            data = decision_scoring.score(bullet, role_company, persona, score_system)
             results.append(
                 {
                     **row.to_dict(),
-                    "accuracy_score": data.get("accuracy_score"),
-                    "believability_score": data.get("believability_score"),
-                    "clarity_score": data.get("clarity_score"),
-                    "ats_value": data.get("ats_value"),
-                    "manager_test": data.get("manager_test"),
-                    "weaknesses": data.get("weaknesses"),
+                    **{
+                        key: data.get(key)
+                        for key in (
+                            "accuracy_score",
+                            "believability_score",
+                            "clarity_score",
+                            "ats_value",
+                            "manager_test",
+                            "weaknesses",
+                            "main_problem",
+                            "score_model",
+                        )
+                    },
                 }
             )
         except Exception as e:

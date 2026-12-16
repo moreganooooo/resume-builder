@@ -380,6 +380,23 @@ Due to length, detailed sections on these topics follow the same pattern as abov
 
 ---
 
+## Bullet Scoring: Two Scales
+
+The bank tools (`rewrite_bullets.py`, `audit_bullet_bank.py`,
+`audit_keepers.py`) score bullets with Gemini Decision 1 through
+`scripts/decision_scoring.py`: keep or rewrite reads believability against
+`BELIEVABILITY_CUTOFF`, and a rewrite must beat the original by
+`REWRITE_WIN_MARGIN`. Older bank rows hold 3.1 Flash-Lite scores, which sit on
+another scale. A `score_model` column tells them apart: untagged rows keep
+the old `decide_action` thresholds, and `process_bullet` rescores an
+untagged original before comparing a rewrite against it. A failed Decision 1
+call raises; there is no fallback scorer, because a score on the wrong
+scale would decide keep or rewrite against the wrong cutoff. The per-JD
+build's bullet critique (`orchestrator.CRITIQUE_MODEL`) is separate and
+unchanged.
+
+---
+
 ## Quick Lookup Table
 
 | Topic | Key Files | Functions |

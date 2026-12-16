@@ -24,11 +24,13 @@ from pathlib import Path
 from typing import Any
 
 import compare_decision_eval as comparison
+import decision_scoring
 import profile_paths
 import rewrite_bullets as rb
 
 DIMENSIONS = ("accuracy_score", "believability_score", "clarity_score", "ats_value")
-SCORERS = ("control", "decision")
+SCORERS = ("control", "decision", "production")
+DEFAULT_SCORERS = ("control", "decision")
 REPS = 2
 
 QUESTIONS: dict[str, Any] = {
@@ -246,7 +248,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--limit", type=int, help="Score only the first N bullets")
     parser.add_argument(
-        "--scorer", choices=SCORERS, help="Run only one scorer (default: both)"
+        "--scorer",
+        choices=SCORERS,
+        help="Run only one scorer (default: control and decision; production = decision_scoring.score)",
     )
     parser.add_argument(
         "--report", action="store_true", help="Summarize existing results only"
@@ -269,7 +273,7 @@ def main(argv: list[str] | None = None) -> int:
     rb.SCORING_FALLBACKS = {}
     policy = score_system.split("\n\n", 1)[1]  # drop the JSON-output preamble
 
-    scorers = (args.scorer,) if args.scorer else SCORERS
+    scorers = (args.scorer,) if args.scorer else DEFAULT_SCORERS
     with output.open("a", encoding="utf-8") as sink:
         for rep in range(args.reps):
             for index, line in enumerate(lines, 1):
@@ -288,6 +292,14 @@ def main(argv: list[str] | None = None) -> int:
                             row["model"] = rb.SCORE_MODEL
                             row["scores"] = rb.score_bullet(
                                 line["text"], "", score_system, line["company"]
+                            )
+                        elif scorer == "production":
+                            row["model"] = decision_scoring.MODEL
+                            row["scores"] = decision_scoring.score(
+                                line["text"],
+                                line["company"],
+                                rb.persona_context(""),
+                                score_system,
                             )
                         else:
                             row["model"] = comparison.MODEL

@@ -72,6 +72,7 @@ PROJECT_ROOT = os.path.dirname(SCRIPT_DIR)
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 import cli_art
+import decision_scoring  # noqa: E402
 import profile_paths  # noqa: E402
 import theme
 from atomic_write import atomic_write  # noqa: E402
@@ -92,7 +93,9 @@ CLUSTER_CHECKPOINT_PATH = os.path.join(
     KB_DIR, "bullet_vectors_ge2_d768_cluster.checkpoint.npz"
 )
 
+# score_model marks Decision 1 scores, which use decision_scoring.decide().
 AUDIT_SCORE_COLS = [
+    "score_model",
     "accuracy_score",
     "believability_score",
     "clarity_score",
@@ -437,7 +440,12 @@ def decide_action(row) -> str:
                   content, phrasing/framing flagged — human call, not an
                   automated rewrite that might make it worse)
     NEEDS_AUDIT — no accuracy_score and no believability_score at all
+
+    Those thresholds are for the older 3.1 Flash-Lite audit scores. A row
+    scored by Decision 1 (score_model set) uses decision_scoring.decide().
     """
+    if decision_scoring.is_decision_scored(row):
+        return decision_scoring.decide(row)
     accuracy = row.get("accuracy_score")
     believability = row.get("believability_score")
     manager_test = row.get("manager_test_normalized")

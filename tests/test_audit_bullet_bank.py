@@ -17,6 +17,17 @@ if SCRIPTS_DIR not in sys.path:
 
 import audit_bullet_bank  # noqa: E402
 
+D1_SCORES = {
+    "accuracy_score": 95.0,
+    "believability_score": 90.0,
+    "clarity_score": 92.0,
+    "ats_value": 85.0,
+    "manager_test": "PASS",
+    "weaknesses": "",
+    "main_problem": "none",
+    "score_model": "gemini-decision-1",
+}
+
 
 class TestAuditBulletBank(unittest.TestCase):
     """Test suite for audit_bullet_bank module."""
@@ -42,12 +53,10 @@ class TestAuditBulletBank(unittest.TestCase):
         )
         self.assertEqual(results, [])
 
-    @patch("audit_bullet_bank.GeminiClient.generate")
-    @patch("audit_bullet_bank.GeminiClient.parse_json")
+    @patch("audit_bullet_bank.decision_scoring.score", return_value=dict(D1_SCORES))
+    @patch("audit_bullet_bank._score_context", return_value=("rules", "persona"))
     @patch("audit_bullet_bank.ResumeEngine")
-    def test_run_audit_success_and_resume(
-        self, mock_engine_cls, mock_parse_json, mock_generate
-    ):
+    def test_run_audit_success_and_resume(self, mock_engine_cls, _context, mock_score):
         """Test successful execution of run_audit including resume from checkpoint."""
         mock_engine = MagicMock()
         mock_engine.load_prompt.return_value = "Critique Prompt"
@@ -55,16 +64,6 @@ class TestAuditBulletBank(unittest.TestCase):
         mock_engine.scoring_dir = "/nonexistent"
         mock_engine.rules_dir = "/nonexistent"
         mock_engine_cls.return_value = mock_engine
-
-        mock_generate.return_value = ("{}", MagicMock())
-        mock_parse_json.return_value = {
-            "accuracy_score": 95,
-            "believability_score": 90,
-            "clarity_score": 92,
-            "ats_value": 85,
-            "manager_test": "PASS",
-            "weaknesses": "None",
-        }
 
         with tempfile.TemporaryDirectory() as tmpdir:
             csv_path = os.path.join(tmpdir, "bullet-bank-clean.csv")
@@ -89,6 +88,16 @@ class TestAuditBulletBank(unittest.TestCase):
             )
             self.assertEqual(len(results), 2)
             self.assertEqual(results[0]["manager_test"], "PASS")
+            self.assertEqual(results[0]["score_model"], "gemini-decision-1")
+            self.assertEqual(
+                mock_score.call_args_list[0].args,
+                (
+                    "Grew revenue by 35% through SEO campaigns",
+                    "Marketing Lead / TechCorp",
+                    "persona",
+                    "rules",
+                ),
+            )
             self.assertTrue(os.path.exists(out_path))
 
             # Test resuming when checkpoint exists
@@ -96,10 +105,15 @@ class TestAuditBulletBank(unittest.TestCase):
                 csv_path=csv_path, out_path=out_path, sleep_seconds=0
             )
             self.assertEqual(len(results_resumed), 2)
+            self.assertEqual(mock_score.call_count, 2)  # resume made no new calls
 
-    @patch("audit_bullet_bank.GeminiClient.generate")
+    @patch(
+        "audit_bullet_bank.decision_scoring.score",
+        side_effect=RuntimeError("API Rate Limit"),
+    )
+    @patch("audit_bullet_bank._score_context", return_value=("rules", "persona"))
     @patch("audit_bullet_bank.ResumeEngine")
-    def test_run_audit_api_error_handling(self, mock_engine_cls, mock_generate):
+    def test_run_audit_api_error_handling(self, mock_engine_cls, _context, _score):
         """Test audit handles Gemini API exceptions gracefully with ERROR marker."""
         mock_engine = MagicMock()
         mock_engine.load_prompt.return_value = "Critique Prompt"
@@ -107,8 +121,6 @@ class TestAuditBulletBank(unittest.TestCase):
         mock_engine.scoring_dir = "/nonexistent"
         mock_engine.rules_dir = "/nonexistent"
         mock_engine_cls.return_value = mock_engine
-
-        mock_generate.side_effect = RuntimeError("API Rate Limit")
 
         with tempfile.TemporaryDirectory() as tmpdir:
             csv_path = os.path.join(tmpdir, "bullet-bank-clean.csv")
@@ -131,10 +143,11 @@ class TestAuditBulletBank(unittest.TestCase):
             self.assertEqual(results[0]["manager_test"], "ERROR")
             self.assertIn("[AUDIT_ERROR]", results[0]["weaknesses"])
 
-    @patch("audit_bullet_bank.GeminiClient.generate")
+    @patch("audit_bullet_bank.decision_scoring.score", return_value=dict(D1_SCORES))
+    @patch("audit_bullet_bank._score_context", return_value=("rules", "persona"))
     @patch("audit_bullet_bank.ResumeEngine")
     def test_run_audit_corrupted_checkpoint_warning(
-        self, mock_engine_cls, mock_generate
+        self, mock_engine_cls, _context, _score
     ):
         """Test checkpoint with missing bullet column triggers warning and proceeds."""
         mock_engine = MagicMock()
@@ -143,11 +156,6 @@ class TestAuditBulletBank(unittest.TestCase):
         mock_engine.scoring_dir = "/nonexistent"
         mock_engine.rules_dir = "/nonexistent"
         mock_engine_cls.return_value = mock_engine
-
-        mock_generate.return_value = (
-            '{"accuracy_score": 90, "believability_score": 90, "clarity_score": 90, "ats_value": 90, "manager_test": "PASS", "weaknesses": ""}',
-            MagicMock(),
-        )
 
         with tempfile.TemporaryDirectory() as tmpdir:
             csv_path = os.path.join(tmpdir, "bullet-bank-clean.csv")
@@ -164,9 +172,10 @@ class TestAuditBulletBank(unittest.TestCase):
                 self.assertEqual(len(results), 1)
                 mock_sleep.assert_not_called()  # single item, loop doesn't sleep at end
 
-    @patch("audit_bullet_bank.GeminiClient.generate")
+    @patch("audit_bullet_bank.decision_scoring.score", return_value=dict(D1_SCORES))
+    @patch("audit_bullet_bank._score_context", return_value=("rules", "persona"))
     @patch("audit_bullet_bank.ResumeEngine")
-    def test_run_audit_sleep_multiple_items(self, mock_engine_cls, mock_generate):
+    def test_run_audit_sleep_multiple_items(self, mock_engine_cls, _context, _score):
         """Test time.sleep is called between items when multiple rows exist."""
         mock_engine = MagicMock()
         mock_engine.load_prompt.return_value = "Critique Prompt"
@@ -174,8 +183,6 @@ class TestAuditBulletBank(unittest.TestCase):
         mock_engine.scoring_dir = "/nonexistent"
         mock_engine.rules_dir = "/nonexistent"
         mock_engine_cls.return_value = mock_engine
-
-        mock_generate.return_value = ('{"manager_test": "PASS"}', MagicMock())
 
         with tempfile.TemporaryDirectory() as tmpdir:
             csv_path = os.path.join(tmpdir, "bullet-bank-clean.csv")
