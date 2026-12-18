@@ -185,7 +185,19 @@ def _split_candidate(candidate: str) -> tuple[str, str]:
     return provider, model
 
 
-def _run_once(engine, path: str, candidate: str, stage_models: list[str]) -> dict:
+def _run_once(
+    engine,
+    path: str,
+    candidate: str,
+    stage_models: list[str],
+    *,
+    keep_decision_fit: bool = False,
+) -> dict:
+    """One sandboxed evaluate_fit() with the given stages forced onto candidate.
+
+    keep_decision_fit leaves production's Decision 1 step on, for comparing
+    narrative models with the scorer held fixed (compare_narrative_model.py).
+    """
     calls: list[dict] = []
     provider, model = _split_candidate(candidate)
     original_generate = orchestrator.GeminiClient.generate
@@ -260,8 +272,12 @@ def _run_once(engine, path: str, candidate: str, stage_models: list[str]) -> dic
                 # Measure each candidate's own subscores. Production swaps in
                 # Decision 1's (scripts/decision_fit.py), which would give
                 # every candidate the same numbers.
-                _patch_attribute(
-                    orchestrator, "_apply_decision_fit", lambda *a, **k: None
+                (
+                    contextlib.nullcontext()
+                    if keep_decision_fit
+                    else _patch_attribute(
+                        orchestrator, "_apply_decision_fit", lambda *a, **k: None
+                    )
                 ),
             ):
                 result = engine.evaluate_fit(sandbox_path)
