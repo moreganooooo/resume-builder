@@ -152,9 +152,11 @@ def fake_urlopen(payload=None, error=None):
         response.__enter__ = lambda self=response: self
         response.__exit__ = lambda *a: False
         opener.requests.append(request.full_url)
+        opener.headers.append(dict(request.header_items()))
         return response
 
     opener.requests = []
+    opener.headers = []
     return opener
 
 
@@ -178,6 +180,7 @@ class TestSearxngBackend(unittest.TestCase):
             {
                 websearch_ddg._TEST_NETWORK_ENV: "1",
                 websearch_ddg.SEARCH_URL_ENV: self.URL,
+                websearch_ddg.SEARCH_KEY_ENV: "",
             },
             clear=False,
         )
@@ -225,6 +228,19 @@ class TestSearxngBackend(unittest.TestCase):
                 self.assertEqual(
                     results[0]["url"], "https://boards.greenhouse.io/acme/jobs/1"
                 )
+
+    def test_search_key_is_sent_as_a_bearer_token_only_when_set(self):
+        # degoog with "API key for search" on answers 401 without it.
+        for key, expected in (("abc123", "Bearer abc123"), ("", None)):
+            with self.subTest(key=key):
+                opener = fake_urlopen(self.PAYLOAD)
+                with (
+                    patch.dict(os.environ, {websearch_ddg.SEARCH_KEY_ENV: key}),
+                    patch("urllib.request.urlopen", opener),
+                    patch.dict("sys.modules", {"ddgs": fake_ddgs(ROWS)}),
+                ):
+                    websearch_ddg.search("marketing")
+                self.assertEqual(opener.headers[0].get("Authorization"), expected)
 
     def test_non_http_url_is_ignored(self):
         with patch.dict(

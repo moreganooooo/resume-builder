@@ -40,6 +40,7 @@ All of these are optional and free, and every one lives in the **active profile'
 | `JOOBLE_API_KEY` | [jooble.org/api/about](https://jooble.org/api/about) | Local aggregation. Descriptions are ~275-character teasers; discovery only. |
 | `BRAVE_API_KEY` | [api.search.brave.com](https://api.search.brave.com) | Optional. If set, the websearch sweeps use Brave instead of DuckDuckGo. |
 | `RESUME_SEARCH_URL` | Your own [degoog](https://github.com/degoog-org/degoog) or SearXNG server | Optional. A SearXNG-format JSON endpoint (degoog: `http://127.0.0.1:4444/api/search` with its SearXNG API setting on; SearXNG: `http://127.0.0.1:8888/search`). Tried first for websearch sweeps and company-website lookups; DuckDuckGo is the fallback. Brave, if set, still takes over sweeps. |
+| `RESUME_SEARCH_KEY` | Your degoog server's API key | Optional. Only needed when degoog's "API key for search" setting is on; sent as a Bearer token. Without it that server refuses every search and DuckDuckGo takes over. |
 
 ```bash
 # Example — add to profiles/<your-profile>/.env

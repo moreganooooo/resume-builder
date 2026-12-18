@@ -52,7 +52,12 @@ DRAWS = 2
 #   RESUME_SEARCH_URL=http://127.0.0.1:8888/search       (SearXNG/SimpleXNG)
 # It is tried first; ddgs remains the fallback whenever it is down, errors,
 # or returns nothing usable, so a stopped server never empties a scan.
+# If the server requires a key for its search API (degoog's "API key for
+# search" setting), put that key in RESUME_SEARCH_KEY; it is sent as a
+# Bearer token. Without it such a server answers 401 and every query
+# silently falls back to ddgs.
 SEARCH_URL_ENV = "RESUME_SEARCH_URL"
+SEARCH_KEY_ENV = "RESUME_SEARCH_KEY"
 SEARCH_URL_TIMEOUT = 30
 
 
@@ -108,7 +113,11 @@ def _search_searxng(search_url: str, query: str, max_results: int) -> list:
         return []
     url = f"{search_url}?{urllib.parse.urlencode({'q': query, 'format': 'json'})}"
     try:
-        request = urllib.request.Request(url, headers={"Accept": "application/json"})
+        headers = {"Accept": "application/json"}
+        key = os.environ.get(SEARCH_KEY_ENV, "").strip()
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
+        request = urllib.request.Request(url, headers=headers)
         with urllib.request.urlopen(  # nosec B310 -- scheme checked above
             request, timeout=SEARCH_URL_TIMEOUT
         ) as response:
