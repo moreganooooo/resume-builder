@@ -257,6 +257,12 @@ def _run_once(engine, path: str, candidate: str, stage_models: list[str]) -> dic
             with (
                 _read_only_evaluator(),
                 _patch_attribute(orchestrator.GeminiClient, "generate", _generate),
+                # Measure each candidate's own subscores. Production swaps in
+                # Decision 1's (scripts/decision_fit.py), which would give
+                # every candidate the same numbers.
+                _patch_attribute(
+                    orchestrator, "_apply_decision_fit", lambda *a, **k: None
+                ),
             ):
                 result = engine.evaluate_fit(sandbox_path)
             status = "ok" if result is not None else "empty"

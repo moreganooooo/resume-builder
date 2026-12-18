@@ -11,6 +11,20 @@ sys.path.insert(0, SCRIPTS_DIR)
 
 import orchestrator  # noqa: E402
 
+# evaluate_fit() now asks Gemini Decision 1 for the subscores
+# (orchestrator._apply_decision_fit), a real API call. These tests cover the
+# narrative model's path, so that step is stubbed for the whole module;
+# tests/test_decision_fit.py covers it.
+_NO_DECISION_FIT = patch.object(orchestrator, "_apply_decision_fit")
+
+
+def setUpModule():
+    _NO_DECISION_FIT.start()
+
+
+def tearDownModule():
+    _NO_DECISION_FIT.stop()
+
 
 def _jd_json(location="", is_remote=None, work_model=""):
     return json.dumps(

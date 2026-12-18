@@ -13,6 +13,20 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
 import orchestrator  # noqa: E402
 
+# evaluate_fit() now asks Gemini Decision 1 for the subscores
+# (orchestrator._apply_decision_fit), a real API call. These tests cover the
+# narrative model's path, so that step is stubbed for the whole module;
+# tests/test_decision_fit.py covers it.
+_NO_DECISION_FIT = patch.object(orchestrator, "_apply_decision_fit")
+
+
+def setUpModule():
+    _NO_DECISION_FIT.start()
+
+
+def tearDownModule():
+    _NO_DECISION_FIT.stop()
+
 
 class TestBuildVerifiedSkillsContext(unittest.TestCase):
     def test_merges_verified_tools_and_profile_skills(self):

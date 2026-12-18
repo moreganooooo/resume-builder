@@ -8046,6 +8046,14 @@ class ResumeEngine:
             evaluation["_eval_provider"] = "nim"
             evaluation["_nim_models"] = _nim_provenance
 
+        # 4b. Gemini Decision 1 replaces the 18 subscores and the
+        # years/degree/field_domain blocker verdicts (scripts/decision_fit.py
+        # has the measurements). Before calibration and rescoring, exactly
+        # where compare_decision_eval.py swapped them in when measuring.
+        _apply_decision_fit(
+            evaluation, fit_context, capability_prompt, recruiter_prompt, jd_path
+        )
+
         # Read once, used by the funnel-friction calibration below and by
         # the composite-score rescoring at the end of this function -- same
         # try/except-with-fallback pattern the location_settings read
@@ -11578,6 +11586,42 @@ def _synthesize_evaluation(capability_data: dict, recruiter_data: dict) -> dict:
         "ghost_job_red_flags": recruiter_data.get("ghost_job_red_flags", []),
         "prestige_tier": recruiter_data.get("prestige_tier", "Tier-2"),
     }
+
+
+def _apply_decision_fit(
+    evaluation: dict,
+    fit_context: str,
+    capability_prompt: str,
+    recruiter_prompt: str,
+    jd_path,
+) -> None:
+    """Swaps Decision 1's subscores and blocker verdicts into evaluation.
+
+    A failed Decision 1 call leaves the narrative model's own subscores and
+    blockers in place rather than dropping the role: they are the scores
+    the pipeline used before v10, so the evaluation is still usable, and
+    `_eval_scorer` = "narrative" marks it for a later rescore. A prompt that
+    no longer yields the rubric questions is a code bug, not an outage, and
+    raises.
+    """
+    import decision_fit
+
+    questions, policy = decision_fit.build_questions(
+        capability_prompt, recruiter_prompt
+    )
+    try:
+        result = decision_fit.score(fit_context, questions, policy)
+    except Exception as exc:
+        logging.getLogger("resume_pipeline").warning(
+            "Decision 1 fit scoring failed for %s; keeping the narrative "
+            "model's subscores: %s",
+            jd_path,
+            exc,
+        )
+        evaluation["_eval_scorer"] = "narrative"
+        return
+    decision_fit.apply(evaluation, result)
+    evaluation["_eval_scorer"] = decision_fit.MODEL
 
 
 def _calibrate_funnel_friction(

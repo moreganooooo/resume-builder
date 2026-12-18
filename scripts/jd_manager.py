@@ -203,7 +203,13 @@ def _sync_jd_to_db(jd_path: str, data: dict, profile: str | None = None) -> None
 # buckets (tools_process_overlap 0.10->0.15 within fit_subscores,
 # funnel_friction 0.10->0.15 within interview_odds_subscores). A
 # pre-v7 composite_score was computed under the old weights.
-SCORING_VERSION = 9
+#
+# v10 (2026-12-17): the 18 subscores and the years_experience / degree /
+# field_domain blocker verdicts come from Gemini Decision 1
+# (scripts/decision_fit.py) instead of the narrative model, with
+# confidence cutoffs on the blocker verdicts. Same rubrics, different
+# scorer: a pre-v10 composite sits on gemini-3.1-flash-lite's scale.
+SCORING_VERSION = 10
 
 _SKILL_VECTORS_META = "verified_skill_vectors_ge2_d768.meta"
 
@@ -271,6 +277,12 @@ def save_evaluation(jd_path: str, evaluation: dict) -> None:
         "ghost_job_probability": evaluation.get("ghost_job_probability"),
         "eval_provider": evaluation.get("_eval_provider") or "gemini",
         "eval_provider_models": evaluation.get("_nim_models") or {},
+        # Which model produced the subscores and the years/degree/field
+        # blocker verdicts: gemini-decision-1, or "narrative" when that call
+        # failed and the narrative model's own numbers stood (v10 onward;
+        # see scripts/decision_fit.py). Older records have no value.
+        "eval_scorer": evaluation.get("_eval_scorer") or "",
+        "decision_blockers": evaluation.get("_decision_blockers") or {},
         "evaluated_at": datetime.datetime.now().isoformat(timespec="seconds"),
         "scoring_version": SCORING_VERSION,
         "skills_ledger_hash": _current_skills_hash(),
