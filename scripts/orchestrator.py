@@ -129,10 +129,18 @@ CRITIQUE_MODEL = "gemini-3.5-flash-lite"
 REWRITE_MODEL = "gemma-4-31b-it"
 REWRITE_FALLBACK_MODEL = "gemini-3.5-flash-lite"
 BUILDER_MODEL = "gemini-3.5-flash-lite"
-# Fit scoring stays on 3.1: 3.5-flash-lite's scores for the same roles moved
-# well past run-to-run noise (2026-09-15). Paired with SCORING_FALLBACKS so a
-# 503 streak can never route a score through 3.5 either.
-EVAL_MODEL = "gemini-3.1-flash-lite"
+# Writes the narrative half of a fit evaluation (prestige tier, legitimacy,
+# capability gaps, role track, recommendation); Decision 1 supplies the
+# subscores and experience blockers (decision_fit.py). Moved off
+# gemini-3.1-flash-lite, which shuts down before May 2027, on 2026-12-18.
+# compare_narrative_model.py on the 150-posting holdout, Decision 1 held
+# fixed: composite mean |delta| 0.19 (mean -0.03), 2.7% of pairs reversed,
+# 92% same recommendation; two 3.1 runs at temperature 0 were identical, so
+# that is all model difference. gemma-4-31b-it agreed slightly more often
+# but returned nothing on 33/150 and took ~6 minutes a posting. The
+# 2026-09-15 finding that kept scores off 3.5 predates Decision 1, when this
+# model still wrote the subscores.
+EVAL_MODEL = "gemini-3.5-flash-lite"
 EMBED_MODEL = "gemini-embedding-2"
 EMBED_DIM = 768  # gemini-embedding-2 native dimension
 

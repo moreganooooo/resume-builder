@@ -153,8 +153,7 @@ def score_bullet(system_prompt: str, bullet: str) -> dict | None:
         contents=bullet,
         response_schema=HiddenGemSchema,
         temperature=0.0,
-        # A score: a 503 streak must not land on 3.5-flash-lite, which the
-        # default MODEL_FALLBACKS chain does from Gemma (seen 2026-09-15).
+        # The scoring pair (Gemma <-> 3.5-flash-lite), not MODEL_FALLBACKS.
         fallbacks=SCORING_FALLBACKS,
     )
     if raw is None:

@@ -273,21 +273,28 @@ class TestModelFallbackOptOut(unittest.TestCase):
 
     @patch("gemini_client.time.sleep", lambda *a, **kw: None)
     @patch("gemini_client.requests.post")
-    def test_scoring_fallbacks_never_reach_3_5_flash_lite(self, mock_post):
+    def test_scoring_fallbacks_swap_only_between_eval_model_and_gemma(self, mock_post):
         mock_post.return_value = self._rate_limited_response()
         GeminiClient.generate(
-            model="gemini-3.1-flash-lite",
+            model="gemini-3.5-flash-lite",
             system_instruction="sys",
             contents="score this",
             max_retries=6,
             fallbacks=gemini_client.SCORING_FALLBACKS,
         )
-        targets = [call.args[0] for call in mock_post.call_args_list]
-        self.assertTrue(any("gemma-4-31b-it" in url for url in targets))
-        self.assertFalse(any("gemini-3.5-flash-lite" in url for url in targets))
-        self.assertNotIn("gemini-3.5-flash-lite", gemini_client.SCORING_FALLBACKS)
-        self.assertNotIn(
-            "gemini-3.5-flash-lite", gemini_client.SCORING_FALLBACKS.values()
+        targets = {
+            model
+            for call in mock_post.call_args_list
+            for model in ("gemini-3.5-flash-lite", "gemma-4-31b-it")
+            if model in call.args[0]
+        }
+        self.assertEqual(targets, {"gemini-3.5-flash-lite", "gemma-4-31b-it"})
+        self.assertEqual(
+            gemini_client.SCORING_FALLBACKS,
+            {
+                "gemini-3.5-flash-lite": "gemma-4-31b-it",
+                "gemma-4-31b-it": "gemini-3.5-flash-lite",
+            },
         )
 
     @patch("gemini_client.time.sleep", lambda *a, **kw: None)

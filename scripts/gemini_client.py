@@ -389,14 +389,17 @@ MODEL_FALLBACKS = {
     "gemma-4-31b-it": "gemini-3.5-flash-lite",
 }
 
-# Scoring calls (fit evaluation, bullet scoring) must never land on
-# gemini-3.5-flash-lite: re-scoring the same roles on it moved composite
-# scores well past run-to-run noise (2026-09-15), so it has no scoring role
-# at all. A 503 streak falls back to Gemma instead, which has its own quota;
-# a call that exhausts both fails and the role is retried on a later run.
+# Scoring-path calls (the fit evaluation's narrative calls on EVAL_MODEL,
+# score_keeper_gems on Gemma) swap only between these two. Until 2026-12-18
+# this pair was 3.1-flash-lite <-> Gemma and kept scores off 3.5-flash-lite,
+# whose re-scores moved composites past run-to-run noise (2026-09-15). That
+# was before Decision 1 took over the subscores; with it held fixed, 3.5's
+# narrative fields moved composites by 0.19 on average (see EVAL_MODEL in
+# orchestrator.py), and 3.1 shuts down before May 2027. A call that
+# exhausts both fails and the role is retried on a later run.
 SCORING_FALLBACKS = {
-    "gemini-3.1-flash-lite": "gemma-4-31b-it",
-    "gemma-4-31b-it": "gemini-3.1-flash-lite",
+    "gemini-3.5-flash-lite": "gemma-4-31b-it",
+    "gemma-4-31b-it": "gemini-3.5-flash-lite",
 }
 
 # Grounded calls fall back only WITHIN the family that has quota for their
@@ -1074,7 +1077,7 @@ class GeminiClient(metaclass=_GeminiClientMeta):
         fallbacks: dict | None = None,
     ) -> tuple[str | None, dict]:
         # fallbacks overrides MODEL_FALLBACKS for an ungrounded call -- e.g.
-        # SCORING_FALLBACKS, which keeps a scoring call off 3.5-flash-lite.
+        # SCORING_FALLBACKS, which keeps a scoring call between EVAL_MODEL and Gemma.
         # inline_file, when given, is (raw_bytes, mime_type) -- e.g. a
         # screenshot PDF/PNG of a job posting (see jd_image_ingest.py).
         # Sent as a second `parts` entry alongside the text prompt, base64

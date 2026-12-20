@@ -3,9 +3,8 @@ batch_evaluate.py -- the shared "evaluate every pending JD" scoring loop,
 reused by both `resume evaluate` (batch mode) and `resume run --pick` (the
 interactive picker). Real Gemini cost: TWO calls per pending JD (capability
 + recruiter, both EVAL_MODEL -- the split-agent design evaluate_fit()
-was upgraded to). Scoring calls stay on EVAL_MODEL and pass
-SCORING_FALLBACKS, so they never reach gemini-3.5-flash-lite, whose
-scores moved well past run-to-run noise (2026-09-15). See
+was upgraded to). Both calls run on EVAL_MODEL and pass
+SCORING_FALLBACKS, which swaps only to Gemma. See
 docs/superpowers/specs/2026-07-05-batch-evaluate-and-picker-design.md.
 """
 
@@ -23,7 +22,7 @@ import theme
 from gemini_client import SustainedFailureError
 
 # Keeps evaluate_fit() calls under this account's Gemini API tier (15 RPM
-# for gemini-3.1-flash-lite / EVAL_MODEL). evaluate_fit() now makes TWO
+# for EVAL_MODEL, gemini-3.5-flash-lite). evaluate_fit() now makes TWO
 # back-to-back calls per JD (capability + recruiter, both EVAL_MODEL,
 # with no pacing between them) rather than one -- this constant used to
 # assume one call/JD (60s / 15 = 4.0s minimum), which at 2 calls/JD was

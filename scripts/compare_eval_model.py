@@ -11,7 +11,7 @@ outside the experiment.
 Usage:
     RESUME_PROFILE=morgan python scripts/compare_eval_model.py --limit 5
     RESUME_PROFILE=morgan python scripts/compare_eval_model.py \
-        --models gemini:gemini-3.1-flash-lite \
+        --models gemini:gemini-3.5-flash-lite \
           nvidia:google/gemma-4-31b-it \
           nvidia:nvidia/nemotron-3.5-lightning-30b-a3b \
           nvidia:openai/gpt-oss-20b \
@@ -50,7 +50,7 @@ import orchestrator  # noqa: E402
 from nvidia_client import NvidiaNimClient  # noqa: E402
 
 DEFAULT_CANDIDATES = (
-    "gemini:gemini-3.1-flash-lite",
+    f"gemini:{orchestrator.EVAL_MODEL}",
     "nvidia:google/gemma-4-31b-it",
     "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b",
     "nvidia:openai/gpt-oss-20b",
