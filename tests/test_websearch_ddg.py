@@ -153,10 +153,12 @@ def fake_urlopen(payload=None, error=None):
         response.__exit__ = lambda *a: False
         opener.requests.append(request.full_url)
         opener.headers.append(dict(request.header_items()))
+        opener.timeouts.append(timeout)
         return response
 
     opener.requests = []
     opener.headers = []
+    opener.timeouts = []
     return opener
 
 
@@ -210,6 +212,14 @@ class TestSearxngBackend(unittest.TestCase):
             opener.requests[0].startswith(self.URL + "?q=lifecycle+marketing")
         )
         module.DDGS.assert_not_called()
+
+    def test_waits_long_enough_for_a_browser_transport(self):
+        # A browser-backed degoog engine took ~45s on an uncached query;
+        # a shorter limit drops every such query to ddgs.
+        opener = fake_urlopen(self.PAYLOAD)
+        with patch("urllib.request.urlopen", opener):
+            websearch_ddg._search_searxng(self.URL, "lifecycle marketing", 5)
+        self.assertEqual(opener.timeouts, [60])
 
     def test_falls_back_to_ddgs_when_down_or_empty(self):
         for opener in (

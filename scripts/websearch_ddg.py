@@ -58,7 +58,11 @@ DRAWS = 2
 # silently falls back to ddgs.
 SEARCH_URL_ENV = "RESUME_SEARCH_URL"
 SEARCH_KEY_ENV = "RESUME_SEARCH_KEY"
-SEARCH_URL_TIMEOUT = 30
+# 60s, not 30 (2026-12-19): with degoog's DuckDuckGo, Ecosia and Startpage
+# engines going through the Camoufox (Firefox) transport, an uncached query
+# took about 45s, so a 30s limit fell back to ddgs on nearly every new
+# query. Repeat queries come back from degoog's cache in under a second.
+SEARCH_URL_TIMEOUT = 60
 
 
 # Opt-in escape hatch for tests that deliberately exercise this function
