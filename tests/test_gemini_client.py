@@ -65,14 +65,12 @@ def _success_response():
 
 class TestModelFallbacks(unittest.TestCase):
 
-    def test_default_flash_lite_walks_to_the_older_one_then_gemma(self):
-        # The old flash-lite <-> gemma pair was each other's only rescue, so
-        # when both failed at once (2026-09-15) a call bounced between them
-        # until its retries ran out. Three models break that loop.
-        self.assertEqual(
-            MODEL_FALLBACKS["gemini-3.5-flash-lite"], "gemini-3.1-flash-lite"
-        )
-        self.assertEqual(MODEL_FALLBACKS["gemini-3.1-flash-lite"], "gemma-4-31b-it")
+    def test_default_flash_lite_falls_back_to_gemma(self):
+        # 3.1-flash-lite sat between these two until it was retired
+        # (2026-12-18); nothing may route a call back onto it.
+        self.assertEqual(MODEL_FALLBACKS["gemini-3.5-flash-lite"], "gemma-4-31b-it")
+        self.assertNotIn("gemini-3.1-flash-lite", MODEL_FALLBACKS)
+        self.assertNotIn("gemini-3.1-flash-lite", MODEL_FALLBACKS.values())
 
     def test_gemma_falls_back_to_the_default_flash_lite(self):
         self.assertEqual(MODEL_FALLBACKS["gemma-4-31b-it"], "gemini-3.5-flash-lite")
@@ -94,7 +92,7 @@ class TestGenerateFallsBackAfterRepeatedFailures(unittest.TestCase):
 
     @patch("gemini_client.time.sleep", lambda *a, **kw: None)
     @patch("gemini_client.requests.post")
-    def test_switches_to_3_1_flash_lite_after_two_3_5_timeouts(self, mock_post):
+    def test_switches_to_gemma_after_two_3_5_timeouts(self, mock_post):
         mock_post.side_effect = [
             requests.exceptions.Timeout("timeout=90"),
             requests.exceptions.Timeout("timeout=90"),
@@ -108,14 +106,13 @@ class TestGenerateFallsBackAfterRepeatedFailures(unittest.TestCase):
         self.assertEqual(text, "ok")
         self.assertEqual(mock_post.call_count, 3)
         third_call_url = mock_post.call_args_list[2].args[0]
-        self.assertIn("gemini-3.1-flash-lite", third_call_url)
+        self.assertIn("gemma-4-31b-it", third_call_url)
 
     @patch("gemini_client.time.sleep", lambda *a, **kw: None)
     @patch("gemini_client.requests.post")
     def test_one_call_walks_the_whole_chain(self, mock_post):
-        # Both original models failing at once is the case the third model
-        # exists for: the call must reach gemma after 3.5-flash-lite fails
-        # too, not give up.
+        # The swap resets the failure streak, so a call whose first model
+        # keeps failing reaches Gemma and then comes back round to 3.5.
         mock_post.side_effect = [
             requests.exceptions.Timeout("timeout=90"),
             requests.exceptions.Timeout("timeout=90"),
@@ -130,8 +127,8 @@ class TestGenerateFallsBackAfterRepeatedFailures(unittest.TestCase):
         )
         self.assertEqual(text, "ok")
         urls = [c.args[0] for c in mock_post.call_args_list]
-        self.assertIn("gemini-3.1-flash-lite", urls[2])
-        self.assertIn("gemma-4-31b-it", urls[4])
+        self.assertIn("gemma-4-31b-it", urls[2])
+        self.assertIn("gemini-3.5-flash-lite", urls[4])
 
     @patch("gemini_client.time.sleep", lambda *a, **kw: None)
     @patch("gemini_client.requests.post")
@@ -335,7 +332,9 @@ class TestModelFallbackOptOut(unittest.TestCase):
 
     @patch("gemini_client.time.sleep", lambda *a, **kw: None)
     @patch("gemini_client.requests.post")
-    def test_maps_grounded_call_swaps_to_the_other_flash_lite(self, mock_post):
+    def test_maps_grounded_call_stays_on_its_model(self, mock_post):
+        # Maps swapped 3.5 <-> 3.1-flash-lite until 3.1 was retired; no
+        # other model has been probed for Maps, so the call stays put.
         server_error = MagicMock()
         server_error.status_code = 503
         mock_post.side_effect = [server_error, server_error, _success_response()]
@@ -343,7 +342,9 @@ class TestModelFallbackOptOut(unittest.TestCase):
             "gemini-3.5-flash-lite", "where?", tools=[{"google_maps": {}}]
         )
         self.assertEqual(text, "ok")
-        self.assertIn("gemini-3.1-flash-lite", mock_post.call_args_list[2].args[0])
+        for call in mock_post.call_args_list:
+            self.assertIn("gemini-3.5-flash-lite", call.args[0])
+        self.assertEqual(gemini_client.grounded_fallbacks([{"google_maps": {}}]), {})
 
     def test_unknown_or_mixed_tools_get_no_fallback(self):
         self.assertEqual(gemini_client.grounded_fallbacks([{"code_execution": {}}]), {})

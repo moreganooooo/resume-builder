@@ -157,7 +157,7 @@ KB_VOICE_ANCHORS = os.path.join(KB_DIR, "voice-anchors.md")
 #   so using the model with the biggest free allotment here is intentional.
 #   rewrite_bullets.py (the masterpiece!) was specifically tuned for Gemma.
 #
-# REWRITE_FALLBACK_MODEL: gemini-3.1-flash-lite — activated automatically
+# REWRITE_FALLBACK_MODEL: gemini-3.5-flash-lite — activated automatically
 #   after MAX_REWRITE_PARSE_FAILURES consecutive parse failures on a single
 #   bullet. Reliable JSON compliance as a safety net.
 #

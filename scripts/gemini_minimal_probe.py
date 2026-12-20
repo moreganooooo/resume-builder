@@ -18,7 +18,7 @@ from dotenv import load_dotenv
 
 load_dotenv(profile_paths.env_path(), override=True)
 
-DEFAULT_MODEL = "gemini-3.1-flash-lite"
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
 MODEL = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_MODEL
 
 KEY = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")

@@ -364,7 +364,7 @@ def _server_retry_delay_secs(resp) -> float | None:
 
 # Per-model fallback targets: after failure_streak reaches 2 within one
 # generate() call, switch to the mapped model rather than continuing to
-# retry the one that's struggling. gemini-3.1-flash-lite has a 250k TPM
+# retry the one that's struggling. gemini-3.1-flash-lite had a 250k TPM
 # cap and is the model builder/fix/trim calls use directly (with nowhere
 # to fall back to previously, since REWRITE_FALLBACK_MODEL pointed at
 # itself). gemma-4-31b-it WAS TPM Unlimited on this account's quota tiers,
@@ -383,9 +383,11 @@ def _server_retry_delay_secs(resp) -> float | None:
 # resets the failure streak, so one call can walk more than one hop.
 # 3.5-flash-lite became the default the same day (identical free-tier
 # limits: 15 RPM / 250k TPM / 500 RPD), with 3.1 as its first rescue.
+# 3.1 left the chain on 2026-12-18, once nothing called it directly any
+# more (it shuts down before May 2027), so this is a pair again: when both
+# fail at once, a call runs out its retries and the caller sees a failure.
 MODEL_FALLBACKS = {
-    "gemini-3.5-flash-lite": "gemini-3.1-flash-lite",
-    "gemini-3.1-flash-lite": "gemma-4-31b-it",
+    "gemini-3.5-flash-lite": "gemma-4-31b-it",
     "gemma-4-31b-it": "gemini-3.5-flash-lite",
 }
 
@@ -407,15 +409,14 @@ SCORING_FALLBACKS = {
 # grounding is zero for every Gemini 3 model on the free tier; the 2.5
 # models 404 for newer projects). Probed live 2026-09-15: gemma-4-31b-it
 # 500ing on every Search call while gemma-4-26b-a4b-it grounded fine; both
-# flash-lites return Maps chunks (500 RPD each).
+# flash-lites returned Maps chunks (500 RPD each). Maps had 3.5 <-> 3.1 until
+# 3.1 was retired (2026-12-18); no other model has been probed for Maps, so
+# a Maps call now stays on 3.5-flash-lite and the caller (location_enricher's
+# Maps backup) simply gets no address when it fails.
 GROUNDED_FALLBACKS = {
     "google_search": {
         "gemma-4-31b-it": "gemma-4-26b-a4b-it",
         "gemma-4-26b-a4b-it": "gemma-4-31b-it",
-    },
-    "google_maps": {
-        "gemini-3.5-flash-lite": "gemini-3.1-flash-lite",
-        "gemini-3.1-flash-lite": "gemini-3.5-flash-lite",
     },
 }
 
