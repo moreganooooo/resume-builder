@@ -244,6 +244,24 @@ class TestSemanticSkillMatches(unittest.TestCase):
             self.assertEqual(orchestrator.semantic_skill_matches(["CRM platform"]), [])
         mock_embed.assert_not_called()
 
+    def test_out_of_date_vectors_refresh_first_or_warn_once(self):
+        import embed_verified_skills as evs
+
+        orchestrator._SKILL_VECTOR_WARNINGS.clear()
+        with (
+            patch.object(
+                evs, "load_verified_skill_names", lambda: ["Salesforce", "New"]
+            ),
+            patch.object(
+                evs, "refresh", return_value="Skill vectors not updated (x)."
+            ) as refresh,
+            patch.object(orchestrator.cli_art, "cli_warning") as warn,
+        ):
+            self.assertEqual(orchestrator.semantic_skill_matches(["CRM"]), [])
+            self.assertEqual(orchestrator.semantic_skill_matches(["CRM"]), [])
+        self.assertEqual(refresh.call_count, 2)
+        warn.assert_called_once_with("Skill vectors not updated (x).")
+
 
 class TestBlockReachesFitContext(unittest.TestCase):
     def test_the_block_reaches_the_fit_context(self):

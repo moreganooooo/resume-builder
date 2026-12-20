@@ -1376,6 +1376,19 @@ HELP_SECTIONS = [
                 "QA smoke test: build a sample resume + cover letter from the fixture JD",
             ),
             (
+                "resume bench run LABEL",
+                "benchmark: build every benchmark JD 3 times (--runs, --jd) under a label",
+            ),
+            ("resume bench score LABEL", "benchmark: score a label's builds"),
+            (
+                "resume bench gold",
+                "benchmark: score the gold resumes with the same checks",
+            ),
+            (
+                "resume bench lines",
+                "benchmark: score today's checks on the labelled line set",
+            ),
+            (
                 "resume recruiter",
                 "build one role-agnostic resume for a staffing-agency meeting (no specific opening)",
             ),
@@ -1396,6 +1409,14 @@ HELP_SECTIONS = [
             (
                 "resume timeline JOB",
                 "one application's full history (job ID or search text)",
+            ),
+            (
+                "resume sent [JOB]",
+                "log a sent resume's kind of role, angle and review minutes",
+            ),
+            (
+                "resume sent --report",
+                "replies and interviews by angle and kind of role",
             ),
             (
                 "resume agency-view",

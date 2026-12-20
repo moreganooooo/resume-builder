@@ -265,7 +265,7 @@ class TestLocationEnricher(unittest.TestCase):
         )
         self.assertIn("300+Tech+Dr", res["maps_uri"])
 
-    def _step3_run(self, cache_entry):
+    def _step3_run(self, cache_entry, available=True):
         import datetime
 
         settings = {
@@ -290,6 +290,7 @@ class TestLocationEnricher(unittest.TestCase):
         }
         cache = {"acme corp::il": dict(cache_entry)}
         with (
+            patch.object(location_enricher, "MAPS_GROUNDING_AVAILABLE", available),
             patch("location_enricher.save_locations_cache"),
             patch("location_enricher.lookup_osm_nominatim", return_value=None),
             patch("location_enricher.lookup_website_via_search", return_value=None),
@@ -331,6 +332,13 @@ class TestLocationEnricher(unittest.TestCase):
             }
         )
         mock_maps.assert_not_called()
+
+    def test_maps_unavailable_skips_step3_without_a_failure_stamp(self):
+        # Free tier dropped Maps grounding (2026-10-12): no call is spent and
+        # the company isn't stamped maps_failed for something it didn't fail.
+        res, mock_maps = self._step3_run({}, available=False)
+        mock_maps.assert_not_called()
+        self.assertFalse(res.get("search_call_attempted"))
 
     def test_maps_data_expires_after_30_days(self):
         import datetime
@@ -559,6 +567,7 @@ class TestLocationEnricher(unittest.TestCase):
             self.assertEqual(res["status"], "bypassed_remote")
             self.assertIsNone(res["distance_miles"])
 
+    @patch.object(location_enricher, "MAPS_GROUNDING_AVAILABLE", True)
     def test_gemini_quota_cap(self):
         # Simulates batch execution capping at max_search_calls on success
         mock_client = MagicMock()
@@ -625,6 +634,7 @@ class TestLocationEnricher(unittest.TestCase):
                     self.assertEqual(summary["search_calls_used"], 10)
                     self.assertEqual(mock_grounded.call_count, 10)
 
+    @patch.object(location_enricher, "MAPS_GROUNDING_AVAILABLE", True)
     def test_gemini_quota_cap_counts_failed_attempts(self):
         # Simulates batch execution where Gemini fails/returns found=false; attempts MUST still count against quota
         mock_client = MagicMock()

@@ -11,7 +11,9 @@ It embeds every bullet using gemini-embedding-2 and saves:
 
 The .npy file is loaded at runtime by mine_bullet_bank() in
 orchestrator.py for cosine pre-filtering. Re-run this script if you
-add or change bullets — the .npy will be regenerated from scratch.
+add or change bullets. Vectors come from embedding_cache.py, keyed by
+bullet text, so only new or edited bullets are sent to the API; the .npy
+is then reassembled in CSV row order.
 
 Speed:
     Uses batchEmbedContents (up to 20 bullets per API call) instead of
@@ -19,10 +21,11 @@ Speed:
       Before: 1209 calls → ~80 minutes
       After:  ~61 calls  → ~20 minutes (EMBED_SLEEP = 20s between batches)
 
-Resume from checkpoint:
-    If interrupted, saves a checkpoint after every batch.
-    Re-run the same command — it picks up where it left off.
-    Checkpoint is deleted automatically on successful completion.
+Resume after an interruption:
+    The cache is saved after every batch, so re-running the same command
+    picks up where it left off. A small progress file (the .checkpoint.npz)
+    lets the Bullet Bank menu show how far a run got; it is deleted on
+    completion.
 
 Usage:
     python scripts/embed_bullet_bank.py
@@ -54,6 +57,7 @@ if SCRIPT_DIR not in sys.path:
 from typing import Any, cast
 
 import cli_art
+import embedding_cache  # noqa: E402
 import profile_paths  # noqa: E402
 import theme
 from atomic_write import atomic_write  # noqa: E402
@@ -240,39 +244,37 @@ def embed_batch(
     raise RuntimeError(f"embed_batch failed after {retries} retries ({model}).")
 
 
-def load_checkpoint(expected_sha: str):
-    """Load saved vectors and resume index from checkpoint file if it
-    exists and its bullet-text hash still matches the current bank --
-    editing the bank during a rate-limit pause (a multi-hour stall
-    invites exactly that) would otherwise resume with row i of the
-    checkpointed matrix no longer corresponding to row i of the CSV,
-    permanently and silently (B20, phase-9-backlog.md)."""
-    if os.path.exists(CHECKPOINT_PATH):
-        data = np.load(CHECKPOINT_PATH, allow_pickle=False)
-        saved_sha = str(data["bullets_sha"]) if "bullets_sha" in data else None
-        if saved_sha != expected_sha:
-            cli_art.console.print(
-                f"   {theme.colorize_icon('warning')}  Bullet bank changed since this checkpoint was saved "
-                "-- discarding stale progress and starting over.",
-                soft_wrap=True,
-            )
-            os.remove(CHECKPOINT_PATH)
-            return [], 0
-        vectors = list(data["vectors"])
-        start_index = int(data["next_index"])
-        cli_art.console.print(
-            f"   {theme.colorize_icon('resume')}  Resuming from checkpoint: {start_index} bullets already embedded.",
-            soft_wrap=True,
-        )
-        return vectors, start_index
-    return [], 0
+def vector_cache(index_dir: str, model: str | None = None):
+    """The text-keyed vector cache for `model` in index_dir, shared with
+    every other index built from the same model there."""
+    m = model or EMBED_MODEL
+    base = embedding_cache.cache_base(index_dir, MODEL_FAMILY[m], MODEL_DIM[m])
+    return embedding_cache.VectorCache(base, m, MODEL_DIM[m])
 
 
-def save_checkpoint(vectors: list, next_index: int, bullets_sha_value: str):
-    """Save current progress to checkpoint file."""
+def seed_cache_from_index(cache, texts: list, npy_path: str) -> int:
+    """Copies vectors from an index known to match `texts` row for row
+    into the cache, so a later edit re-embeds only what changed. Makes no
+    API calls. Returns how many vectors were added."""
+    todo = cache.missing(texts)
+    if not todo:
+        return 0
+    matrix = np.load(npy_path)
+    if len(matrix) != len(texts):
+        return 0
+    first_row: dict = {}
+    for i, text in enumerate(texts):
+        first_row.setdefault(embedding_cache.cache_key(text), i)
+    cache.add(todo, [matrix[first_row[embedding_cache.cache_key(t)]] for t in todo])
+    cache.save()
+    return len(todo)
+
+
+def save_checkpoint(next_index: int, bullets_sha_value: str):
+    """Records progress (bullets with a vector so far) for the Bullet Bank
+    menu's progress display. Resuming itself comes from the cache."""
     np.savez(
         CHECKPOINT_PATH,
-        vectors=np.array(vectors, dtype=np.float32),
         next_index=np.array(next_index),
         bullets_sha=np.array(bullets_sha_value),
     )
@@ -318,46 +320,42 @@ def main(model: str | None = None):
     )
     current_sha = bullets_sha(bullets)
 
+    cache = vector_cache(os.path.dirname(NPY_PATH), model)
     if index_is_current(NPY_PATH, META_PATH, current_sha, total):
+        seed_cache_from_index(cache, bullets, NPY_PATH)
         cli_art.cli_info(f"{model} index already matches this bank -- skipping.")
         return
 
-    vectors, start_index = load_checkpoint(current_sha)
-
-    remaining = total - start_index
-    n_batches = (remaining + BATCH_SIZE - 1) // BATCH_SIZE
-    est_secs = n_batches * EMBED_SLEEP
+    todo = cache.missing(bullets)
+    n_batches = (len(todo) + BATCH_SIZE - 1) // BATCH_SIZE
+    est_secs = max(n_batches - 1, 0) * EMBED_SLEEP
     cli_art.console.print(
         f"{theme.colorize_icon('build')} Embedding with {model} @ {EMBED_DIM}d",
         soft_wrap=True,
     )
     cli_art.cli_info(
-        f"Batch size: {BATCH_SIZE} bullets/call → {n_batches} API calls remaining"
+        f"{len(todo)} of {total} bullets are new or edited → {n_batches} API call(s); "
+        "the rest come from the cache"
     )
     cli_art.cli_info(f"Estimated time: ~{est_secs // 60}m {est_secs % 60}s")
 
-    batch_num = 0
-    for batch_start in range(start_index, total, BATCH_SIZE):
-        batch_end = min(batch_start + BATCH_SIZE, total)
-        batch = bullets[batch_start:batch_end]
-        batch_num += 1
+    already = total - len(todo)
 
-        cli_art.cli_info(
-            f"Batch {batch_num}/{n_batches}  [bullets {batch_start+1}–{batch_end}/{total}]  "
-            f"{batch[0][:60]}{'...' if len(batch[0]) > 60 else ''}"
-        )
+    def _progress(done: int, n: int) -> None:
+        cli_art.cli_info(f"Embedded {done}/{n} new bullet(s)")
+        save_checkpoint(already + done, current_sha)
 
-        vecs = embed_batch(batch, model=model)
-        vectors.extend(vecs)
-
-        # Checkpoint after every batch
-        save_checkpoint(vectors, batch_end, current_sha)
-
-        if batch_end < total:
-            time.sleep(EMBED_SLEEP)
+    embedding_cache.embed_missing(
+        cache,
+        todo,
+        lambda batch: embed_batch(batch, model=model),
+        BATCH_SIZE,
+        EMBED_SLEEP,
+        on_batch=_progress,
+    )
 
     # All done — write final outputs
-    matrix = np.array(vectors, dtype=np.float32)  # shape: (N, EMBED_DIM)
+    matrix = cache.matrix_for(bullets)  # shape: (N, EMBED_DIM), CSV row order
     np.save(NPY_PATH, matrix)
     cli_art.console.print(
         f"\n{theme.colorize_icon('success')} Saved {matrix.shape} vector matrix → {NPY_PATH}",
@@ -387,6 +385,19 @@ def main(model: str | None = None):
         f"\n{theme.colorize_icon('complete')} Done. Run this script again whenever bullet-bank-keepers-audited.csv changes.",
         soft_wrap=True,
     )
+
+
+def rebuild_index(kb_dir: str | None = None) -> None:
+    """Re-embeds the primary bullet index for kb_dir (default: the active
+    profile's). A build calls this when the index no longer matches the
+    bank, so the bank's text is the only thing that decides what's mined.
+    Raises whatever main() raises when the rebuild can't finish."""
+    global KB_DIR, CSV_PATH, NPY_PATH, META_PATH, CHECKPOINT_PATH
+    if kb_dir and os.path.abspath(kb_dir) != os.path.abspath(KB_DIR):
+        KB_DIR = kb_dir
+        CSV_PATH = os.path.join(KB_DIR, "bullet-bank-keepers-audited.csv")
+        NPY_PATH, META_PATH, CHECKPOINT_PATH = index_paths(KB_DIR, EMBED_MODEL)
+    main()
 
 
 def build_nim_index():

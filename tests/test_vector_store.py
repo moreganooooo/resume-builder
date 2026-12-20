@@ -313,9 +313,14 @@ class TestDocumentChunkingAndRAG(unittest.TestCase):
             self.assertTrue(len(ch) > 0)
 
     def test_index_and_search_document_chunks(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            profile_paths.isolate_for_tests(tmpdir)
-            kb_dir = profile_paths.kb_dir()
+        # isolate_for_tests is a context manager: called without `with` it
+        # isolated nothing, and every run wrote test_doc.md into the real
+        # profile's knowledge base and overwrote its doc-chunk index.
+        with (
+            tempfile.TemporaryDirectory() as tmpdir,
+            profile_paths.isolate_for_tests(tmpdir),
+        ):
+            kb_dir = profile_paths.kb_dir("sandbox")
             os.makedirs(kb_dir, exist_ok=True)
 
             doc_path = os.path.join(kb_dir, "test_doc.md")
@@ -327,11 +332,11 @@ class TestDocumentChunkingAndRAG(unittest.TestCase):
                 )
 
             with patch("vector_store.GeminiClient.embed", return_value=[0.1] * 768):
-                indexed_count = vector_store.index_knowledge_documents()
+                indexed_count = vector_store.index_knowledge_documents("sandbox")
                 self.assertGreater(indexed_count, 0)
 
                 results = vector_store.search_document_chunks(
-                    "content taxonomy", top_k=3
+                    "content taxonomy", top_k=3, profile="sandbox"
                 )
                 self.assertGreater(len(results), 0)
                 self.assertIn("text", results[0])

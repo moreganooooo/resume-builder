@@ -1,3 +1,4 @@
+import json
 import os
 import shutil
 import sys
@@ -185,46 +186,6 @@ class TestEmbedBatchLengthGuard(unittest.TestCase):
         self.assertIn("failed after 4 retries", str(cm.exception))
 
 
-class TestEmbedBulletBankCheckpointStaleness(unittest.TestCase):
-    """A checkpoint saved against one version of the bank must not be
-    resumed against a since-edited bank -- row i of the checkpointed
-    matrix would silently stop corresponding to bullet i (B20,
-    phase-9-backlog.md)."""
-
-    def setUp(self):
-        self.tmp_dir = os.path.join(os.path.dirname(__file__), "_tmp_embed_checkpoint")
-        os.makedirs(self.tmp_dir, exist_ok=True)
-        self._real_checkpoint_path = embed_bullet_bank.CHECKPOINT_PATH
-        embed_bullet_bank.CHECKPOINT_PATH = os.path.join(self.tmp_dir, "checkpoint.npz")
-
-    def tearDown(self):
-        embed_bullet_bank.CHECKPOINT_PATH = self._real_checkpoint_path
-        shutil.rmtree(self.tmp_dir, ignore_errors=True)
-
-    def test_matching_sha_resumes(self):
-        sha = bullets_sha(["a", "b", "c"])
-        embed_bullet_bank.save_checkpoint([[0.1], [0.2]], 2, sha)
-        vectors, start_index = embed_bullet_bank.load_checkpoint(sha)
-        self.assertEqual(start_index, 2)
-        self.assertEqual(len(vectors), 2)
-
-    def test_mismatched_sha_discards_checkpoint_and_starts_over(self):
-        old_sha = bullets_sha(["a", "b", "c"])
-        embed_bullet_bank.save_checkpoint([[0.1], [0.2]], 2, old_sha)
-        new_sha = bullets_sha(["a", "b (edited)", "c"])
-        vectors, start_index = embed_bullet_bank.load_checkpoint(new_sha)
-        self.assertEqual(start_index, 0)
-        self.assertEqual(vectors, [])
-        self.assertFalse(
-            os.path.exists(embed_bullet_bank.CHECKPOINT_PATH),
-            "stale checkpoint file should be removed",
-        )
-
-    def test_no_checkpoint_file_starts_fresh(self):
-        vectors, start_index = embed_bullet_bank.load_checkpoint(bullets_sha(["a"]))
-        self.assertEqual((vectors, start_index), ([], 0))
-
-
 class TestMainFlow(unittest.TestCase):
     def setUp(self):
         self.tmp_dir = tempfile.mkdtemp()
@@ -291,7 +252,9 @@ class TestMainFlow(unittest.TestCase):
     def test_main_skips_when_index_already_matches_bank(self, mock_embed, mock_sleep):
         import pandas as pd
 
-        mock_embed.return_value = [[0.1] * embed_bullet_bank.EMBED_DIM] * 2
+        mock_embed.side_effect = lambda texts, model=None: [
+            [0.1] * embed_bullet_bank.EMBED_DIM for _ in texts
+        ]
         pd.DataFrame({"Bullet Point": ["Bullet 1", "Bullet 2"]}).to_csv(
             self.csv_path, index=False
         )
@@ -311,6 +274,81 @@ class TestMainFlow(unittest.TestCase):
         )
         embed_bullet_bank.main()
         mock_embed.assert_called()
+
+    @patch("embed_bullet_bank.time.sleep")
+    @patch("embed_bullet_bank.embed_batch")
+    def test_editing_one_bullet_embeds_only_that_bullet(self, mock_embed, mock_sleep):
+        import numpy as np
+        import pandas as pd
+
+        dim = embed_bullet_bank.EMBED_DIM
+        mock_embed.side_effect = lambda texts, model=None: [
+            [float(len(t))] * dim for t in texts
+        ]
+        pd.DataFrame({"Bullet Point": ["one", "two", "three"]}).to_csv(
+            self.csv_path, index=False
+        )
+        embed_bullet_bank.main()
+        mock_embed.reset_mock()
+
+        pd.DataFrame({"Bullet Point": ["three", "one", "two edited"]}).to_csv(
+            self.csv_path, index=False
+        )
+        embed_bullet_bank.main()
+        mock_embed.assert_called_once_with(["two edited"], model=embed_bullet_bank.EMBED_MODEL)
+        matrix = np.load(self.npy_path)
+        self.assertEqual([row[0] for row in matrix], [5.0, 3.0, 10.0])
+        self.assertFalse(os.path.exists(self.checkpoint_path))
+
+    @patch("embed_bullet_bank.embed_batch")
+    def test_a_current_index_seeds_the_cache_without_api_calls(self, mock_embed):
+        import numpy as np
+        import pandas as pd
+
+        dim = embed_bullet_bank.EMBED_DIM
+        bullets = ["one", "two"]
+        pd.DataFrame({"Bullet Point": bullets}).to_csv(self.csv_path, index=False)
+        np.save(self.npy_path, np.array([[1.0] * dim, [2.0] * dim], dtype=np.float32))
+        with open(self.meta_path, "w") as f:
+            json.dump({"bullets_sha": bullets_sha(bullets), "rows": 2}, f)
+
+        embed_bullet_bank.main()
+        mock_embed.assert_not_called()
+        cache = embed_bullet_bank.vector_cache(self.tmp_dir)
+        self.assertEqual(cache.missing(bullets), [])
+        self.assertEqual(cache.matrix_for(["two"])[0][0], 2.0)
+
+
+class RebuildIndexTest(unittest.TestCase):
+    def test_points_the_rebuild_at_the_given_kb_dir(self):
+        seen = {}
+
+        def fake_main():
+            seen["csv"] = embed_bullet_bank.CSV_PATH
+            seen["npy"] = embed_bullet_bank.NPY_PATH
+
+        saved = (
+            embed_bullet_bank.KB_DIR,
+            embed_bullet_bank.CSV_PATH,
+            embed_bullet_bank.NPY_PATH,
+            embed_bullet_bank.META_PATH,
+            embed_bullet_bank.CHECKPOINT_PATH,
+        )
+        try:
+            with patch.object(embed_bullet_bank, "main", side_effect=fake_main):
+                embed_bullet_bank.rebuild_index("/tmp/other-profile-kb")
+        finally:
+            (
+                embed_bullet_bank.KB_DIR,
+                embed_bullet_bank.CSV_PATH,
+                embed_bullet_bank.NPY_PATH,
+                embed_bullet_bank.META_PATH,
+                embed_bullet_bank.CHECKPOINT_PATH,
+            ) = saved
+        self.assertEqual(
+            seen["csv"], "/tmp/other-profile-kb/bullet-bank-keepers-audited.csv"
+        )
+        self.assertEqual(seen["npy"], "/tmp/other-profile-kb/bullet_vectors_ge2_d768.npy")
 
 
 if __name__ == "__main__":

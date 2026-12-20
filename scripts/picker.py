@@ -889,32 +889,27 @@ def _evaluation_is_stale(evaluation, evaluated_before: str) -> bool:
     against evaluated_before -- and an evaluation with neither is treated
     as stale, since its absence dates the record rather than excusing it.
 
-    skills_ledger_hash: if the evaluation recorded the names_sha from the
-    verified skill vectors .meta sidecar and that hash no longer matches
-    the current sidecar (i.e. embed_verified_skills.py was re-run since),
-    the evaluation is stale. A missing saved hash or a missing .meta file
-    does not trigger staleness -- it just means the embed was never run or
-    the evaluation predates the feature.
+    skills_ledger_hash: if the skills list changed since the evaluation,
+    it is stale only when an added or removed name matches one of the
+    job's own skills, exactly or by meaning (skill_staleness.touches_job).
+    A missing saved hash or a missing .meta file does not trigger
+    staleness -- it just means the embed was never run or the evaluation
+    predates the feature.
     """
+    import skill_staleness
+
     if not isinstance(evaluation, dict):
         return True
     version = evaluation.get("scoring_version")
     if version is not None:
         if cast("bool", version < jd_manager.SCORING_VERSION):
             return True
-        # Version is current -- also check if the skills ledger was re-embedded.
-        saved_hash = evaluation.get("skills_ledger_hash")
-        if saved_hash is not None:
-            current_hash = jd_manager._current_skills_hash()
-            if current_hash is not None and saved_hash != current_hash:
-                return True
-        return False
-    # No scoring_version: check skills hash, then fall back to date.
-    saved_hash = evaluation.get("skills_ledger_hash")
-    if saved_hash is not None:
-        current_hash = jd_manager._current_skills_hash()
-        if current_hash is not None and saved_hash != current_hash:
-            return True
+        # Version is current -- also check whether the skills list changed
+        # in a way that touches this job.
+        return skill_staleness.touches_job(evaluation)
+    # No scoring_version: check the skills list, then fall back to date.
+    if skill_staleness.touches_job(evaluation):
+        return True
     return (evaluation.get("evaluated_at") or "")[:10] < evaluated_before
 
 

@@ -637,7 +637,8 @@ def location_group():
     "--allow-search-backup",
     is_flag=True,
     default=False,
-    help="Allow the Google Maps grounding backup for addresses nothing else found",
+    help="Allow the Google Maps grounding backup for addresses nothing else found "
+    "(currently off: the Gemini free tier no longer includes Maps grounding)",
 )
 @click.option(
     "--limit",
@@ -804,6 +805,99 @@ def reconcile_cmd(apply: bool, profile: str | None):
         cli_art.console.print(
             "\n[yellow]Dry run only. Pass --apply to write corrections to database.[/yellow]"
         )
+
+
+@cli.group(name="bench")
+def bench_group():
+    """Phase 0 benchmark: build the fixed benchmark JDs and score them."""
+
+
+@bench_group.command(name="run")
+@click.argument("label")
+@click.option("--runs", default=3, show_default=True, help="Builds per JD")
+@click.option(
+    "--jd", "only", multiple=True, help="Only this benchmark JD id (repeatable)"
+)
+def bench_run_cmd(label, runs, only):
+    """Builds every benchmark JD RUNS times into runs/LABEL/, then scores
+    them. Re-running the same LABEL resumes, skipping finished runs."""
+    import benchmark
+
+    benchmark.run(label, runs=runs, only=list(only) or None)
+    _print_bench_summary(benchmark, label)
+
+
+@bench_group.command(name="score")
+@click.argument("label")
+def bench_score_cmd(label):
+    """Re-scores the finished runs under runs/LABEL/ (no API calls)."""
+    import benchmark
+
+    _print_bench_summary(benchmark, label)
+
+
+@bench_group.command(name="gold")
+def bench_gold_cmd():
+    """Scores the gold resumes with the same checks, as runs/gold/."""
+    import benchmark
+
+    count = benchmark.import_gold()
+    cli_art.console.print(f"Imported {count} gold resume(s).", soft_wrap=True)
+    _print_bench_summary(benchmark, "gold")
+
+
+@bench_group.command(name="lines")
+def bench_lines_cmd():
+    """Scores today's checks on the labelled line set (lines.csv): false
+    lines each check catches and true lines it wrongly flags."""
+    import benchmark
+    from rich.table import Table
+
+    line_rows, check_rows = benchmark.score_lines()
+    table = Table(title="Checks on the labelled line set")
+    for header in ("Check", "False lines caught", "True lines flagged"):
+        table.add_column(header)
+    for row in check_rows:
+        table.add_row(
+            row["check"],
+            f"{row['false_caught']}/{row['false_total']}",
+            f"{row['true_flagged']}/{row['true_total']}",
+        )
+    cli_art.console.print(table)
+    missed = [r for r in line_rows if r["label"] == "false" and not r["flagged_by"]]
+    cli_art.console.print(
+        f"{len(missed)} false line(s) no check caught; per-line detail in lines_flags.csv",
+        soft_wrap=True,
+    )
+
+
+def _print_bench_summary(benchmark, label):
+    from rich.table import Table
+
+    rows = benchmark.summarize(benchmark.score(label))
+    columns = {
+        "jd": "JD",
+        "ok": "OK",
+        "pages": "Pages",
+        "fatal_violations": "Fatal",
+        "soft_violations": "Soft",
+        "never_claim_hits": "Never-claim",
+        "pdf_text_issues": "PDF text",
+        "rendered_widows": "Widows",
+        "keyword_coverage": "Keywords %",
+        "numbers_traced_share": "Numbers traced",
+        "bank_matched_share": "From bank",
+        "treering_bullets": "Treering",
+    }
+    table = Table(title=f"Benchmark {label} (mean, min-max over runs)")
+    for header in columns.values():
+        table.add_column(header)
+    for row in rows:
+        table.add_row(*[str(row.get(key, "")) for key in columns])
+    cli_art.console.print(table)
+    cli_art.console.print(
+        f"Per-run rows and details: {benchmark.label_dir(label)}", soft_wrap=True
+    )
 
 
 @cli.command(name="sample")
@@ -1197,6 +1291,90 @@ def timeline_cmd(job_id_or_query: str, profile: str | None = None):
         cli_art.display_error(f"No job found matching '{job_id_or_query}'.")
         return
     application_timeline.render_application_timeline_terminal(res)
+
+
+@cli.command(name="sent")
+@click.argument("query", required=False)
+@click.option("--kind", default=None, help="Kind of role (marketing, content, ...).")
+@click.option("--angle", default=None, help="How Treering was framed (campaign, ...).")
+@click.option(
+    "--minutes",
+    type=click.IntRange(0, 600),
+    default=None,
+    help="Minutes spent reviewing the resume before sending.",
+)
+@click.option("--report", is_flag=True, help="Show replies by angle and kind instead.")
+def sent_cmd(query, kind, angle, minutes, report):
+    """Logs a sent resume's kind of role, angle and review minutes, and marks
+    it Applied, so replies can be grouped by framing (--report)."""
+    import sent_log
+
+    if report:
+        _print_sent_report(sent_log)
+        return
+    matches = sent_log.find_jobs(query) if query else sent_log.recent_untagged()
+    if not matches:
+        cli_art.display_error(
+            f"No built resume matches '{query}'."
+            if query
+            else "No untagged resumes found."
+        )
+        return
+    row = _pick_sent_row(matches, auto=bool(query))
+    if row["sent"] and not click.confirm(
+        f"Already logged as {row['sent'].get('kind')}, {row['sent'].get('angle')}. Replace it?"
+    ):
+        return
+    kind = kind or click.prompt(
+        f"Kind of role ({', '.join(sent_log.ROLE_KINDS)}, or your own)"
+    )
+    angle = angle or click.prompt(f"Angle ({', '.join(sent_log.ANGLES)}, or your own)")
+    if minutes is None:
+        minutes = click.prompt(
+            "Review minutes before sending", type=click.IntRange(0, 600)
+        )
+    sent_log.record_send(row["path"], kind, angle, minutes)
+    cli_art.console.print(
+        f"Logged {row['title']} at {row['company']}: {kind.lower()}, {angle.lower()}, "
+        f"{minutes} min.",
+        soft_wrap=True,
+    )
+
+
+def _pick_sent_row(matches, auto):
+    """The single match when a search found one, else a numbered choice."""
+    if auto and len(matches) == 1:
+        return matches[0]
+    shown = matches[:15]
+    for i, row in enumerate(shown, 1):
+        tag = " [logged]" if row["sent"] else ""
+        cli_art.console.print(
+            f"{i:>2}. {row['title']} -- {row['company']}{tag}", soft_wrap=True
+        )
+    if len(matches) > len(shown):
+        cli_art.console.print(
+            f"...and {len(matches) - len(shown)} more; narrow the search."
+        )
+    choice = click.prompt("Which one", type=click.IntRange(1, len(shown)))
+    return shown[choice - 1]
+
+
+def _print_sent_report(sent_log):
+    from rich.table import Table
+
+    table = Table(title="Sent resumes by framing")
+    for header in ("Group", "Sent", "Replies", "Interviews", "Median review min"):
+        table.add_column(header)
+    for row in sent_log.report():
+        median = row["median_minutes"]
+        table.add_row(
+            row["group"],
+            str(row["sent"]),
+            str(row["replies"]),
+            str(row["interviews"]),
+            "" if median is None else f"{median:g}",
+        )
+    cli_art.console.print(table)
 
 
 @cli.command(name="agency-view")

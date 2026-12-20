@@ -259,6 +259,7 @@ def save_evaluation(jd_path: str, evaluation: dict) -> None:
         "practical_pursue_subscores": evaluation.get("practical_pursue_subscores")
         or {},
         "skill_matrix": evaluation.get("skill_matrix") or [],
+        "skill_matrix_skills_sha": evaluation.get("skill_matrix_skills_sha"),
         # The experience prerequisites the posting asks for that the
         # resume does not yet evidence. This dict is an explicit
         # ALLOWLIST, not a copy, so a key the model produces and the
@@ -287,6 +288,26 @@ def save_evaluation(jd_path: str, evaluation: dict) -> None:
         "scoring_version": SCORING_VERSION,
         "skills_ledger_hash": _current_skills_hash(),
     }
+    with atomic_write(jd_path, encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+    _sync_jd_to_db(jd_path, data)
+
+
+def save_skill_matrix(jd_path: str, skill_matrix: list, skills_sha: str | None) -> None:
+    """Replaces only the evaluation's skill matrix, stamped with the skills
+    list it was computed against. Unlike save_evaluation(), the score's own
+    evaluated_at and skills_ledger_hash are left alone: recomputing the
+    matrix re-scores nothing, so it must not make an old score look fresh.
+    No-ops for JDs without a JSON-dict evaluation."""
+    try:
+        with open(jd_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+        return
+    if not isinstance(data, dict) or not isinstance(data.get("_evaluation"), dict):
+        return
+    data["_evaluation"]["skill_matrix"] = skill_matrix
+    data["_evaluation"]["skill_matrix_skills_sha"] = skills_sha
     with atomic_write(jd_path, encoding="utf-8") as f:
         json.dump(data, f, indent=2)
     _sync_jd_to_db(jd_path, data)
@@ -749,6 +770,42 @@ def read_referral(jd_path: str) -> dict | None:
     if not isinstance(data, dict):
         return None
     return data.get("_referral")
+
+
+def save_sent_record(jd_path: str, record: dict) -> None:
+    """Persists how a sent resume was framed into the JD's own JSON under a
+    _sent key (kind of role, angle, review minutes, plus logged_at), beside
+    the _application status inbox sync moves as replies arrive, so replies
+    can later be grouped by framing (see sent_log). No-ops silently for
+    non-JSON-dict JDs, same as save_referral()."""
+    try:
+        with open(jd_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+        return
+    if not isinstance(data, dict):
+        return
+
+    data["_sent"] = {
+        **record,
+        "logged_at": datetime.datetime.now().isoformat(timespec="seconds"),
+    }
+    with atomic_write(jd_path, encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+    _sync_jd_to_db(jd_path, data)
+
+
+def read_sent_record(jd_path: str) -> dict | None:
+    """Reads back a persisted _sent (see save_sent_record()), or None if the
+    JD isn't a JSON dict or was never logged as sent."""
+    try:
+        with open(jd_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    return data.get("_sent")
 
 
 def save_ats_classification(jd_path: str, classification: dict) -> None:

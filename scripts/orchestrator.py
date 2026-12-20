@@ -61,6 +61,7 @@ import claims_ledger
 import cli_art
 import critique_recs
 import jd_manager
+import kb_sanitize
 import kb_snapshot
 import liveness
 import location_filter
@@ -988,6 +989,16 @@ SEMANTIC_SKILL_MATCH_THRESHOLD = 0.82
 SEMANTIC_SKILL_MATCHES_PER_JD_SKILL = 3
 
 
+_SKILL_VECTOR_WARNINGS: set = set()
+
+
+def _warn_skill_vectors_once(message: str) -> None:
+    """Shows a skill-vector warning once per run, not once per posting."""
+    if message not in _SKILL_VECTOR_WARNINGS:
+        _SKILL_VECTOR_WARNINGS.add(message)
+        cli_art.cli_warning(message)
+
+
 def semantic_skill_matches(jd_skill_names) -> list:
     """Ledger skills close in MEANING to the posting's own extracted skills --
     what the lexical relevant_skill_names() misses when a posting and the
@@ -1003,10 +1014,14 @@ def semantic_skill_matches(jd_skill_names) -> list:
         from embed_bullet_bank import BATCH_SIZE, embed_batch
 
         names = evs.load_verified_skill_names()
-        with open(evs.META_PATH, "r", encoding="utf-8") as f:
-            meta = json.load(f)
-        if meta.get("names_sha") != evs._names_sha(names):
-            return []
+        if not evs.index_is_current(names):
+            # Never match on out-of-date vectors silently: refresh first
+            # (usually one call for the names added since), or say so.
+            warning = evs.refresh()
+            if warning:
+                _warn_skill_vectors_once(warning)
+            if not evs.index_is_current(names):
+                return []
         ledger = np.load(evs.NPY_PATH)
         if len(ledger) != len(names):
             return []
@@ -5748,6 +5763,10 @@ def _is_staffing_company(company: str) -> bool:
     return location_enricher.is_staffing_agency(company)
 
 
+class StaleBulletIndexError(RuntimeError):
+    """The bullet index doesn't match the bank and couldn't be rebuilt."""
+
+
 class ResumeEngine:
 
     def __init__(self, output_category: str | None = None):
@@ -5825,7 +5844,7 @@ class ResumeEngine:
                     continue
                 try:
                     with open(filepath, "r", encoding="utf-8") as f:
-                        content = f.read()
+                        content = kb_sanitize.sanitize(filename, f.read())
                     if filename.endswith(".json"):
                         # Pretty-printed JSON is mostly whitespace, and the
                         # full tools ledger alone pushed this prompt past the
@@ -7353,7 +7372,38 @@ class ResumeEngine:
         return refined_bullets
 
     def _load_mining_bank(self):
-        """(df, embs, bullets_sha) for the audited bank, or None when unusable."""
+        """(df, embs, bullets_sha) for the audited bank, or None when the bank
+        itself is unusable. An index that's missing or no longer matches the
+        bank is rebuilt on the spot; if that fails the build stops, rather
+        than quietly writing a resume without the bank (the Oct 8 stale
+        index went unnoticed for 12 builds)."""
+        loaded = self._read_mining_bank()
+        if loaded != "stale":
+            return loaded
+        cli_art.console.print(
+            f"  {theme.colorize_icon('build')} Rebuilding the bullet index to match the bank...",
+            soft_wrap=True,
+        )
+        try:
+            import embed_bullet_bank
+
+            embed_bullet_bank.rebuild_index(self.kb_dir)
+        except Exception as e:
+            raise StaleBulletIndexError(
+                f"The bullet index is out of date and rebuilding it failed ({e}). "
+                "Run embed_bullet_bank.py, then build again."
+            ) from e
+        loaded = self._read_mining_bank()
+        if loaded == "stale":
+            raise StaleBulletIndexError(
+                "The bullet index still doesn't match the bank after a rebuild. "
+                "Run embed_bullet_bank.py, then build again."
+            )
+        return loaded
+
+    def _read_mining_bank(self):
+        """(df, embs, bullets_sha), None when the bank is unusable, or
+        "stale" when the index is missing or doesn't match the bank."""
         import numpy as np
         import pandas as pd
 
@@ -7369,20 +7419,27 @@ class ResumeEngine:
             return None
         if not os.path.exists(emb_npy):
             cli_art.console.print(
-                f"  {cli_art.WARNING} bullet_vectors_ge2_d768.npy not found. Run embed_bullet_bank.py first. Skipping mine.",
+                f"  {cli_art.WARNING} bullet_vectors_ge2_d768.npy not found.",
                 soft_wrap=True,
             )
-            return None
+            return "stale"
 
         try:
             df = pd.read_csv(bank_csv)
-            embs = np.load(emb_npy)
         except Exception as e:
             cli_art.console.print(
                 f"  {theme.colorize_icon('warning')} Could not load bullet bank: {e}",
                 soft_wrap=True,
             )
             return None
+        try:
+            embs = np.load(emb_npy)
+        except Exception as e:
+            cli_art.console.print(
+                f"  {theme.colorize_icon('warning')} Could not load the bullet index: {e}",
+                soft_wrap=True,
+            )
+            return "stale"
 
         if "Bullet Point" not in df.columns:
             cli_art.console.print(
@@ -7393,10 +7450,10 @@ class ResumeEngine:
 
         if len(df) != len(embs):
             cli_art.console.print(
-                f"  {theme.colorize_icon('warning')} Row count mismatch -- CSV {len(df)} rows vs embeddings {len(embs)} rows. Skipping mine.",
+                f"  {theme.colorize_icon('warning')} Row count mismatch -- CSV {len(df)} rows vs embeddings {len(embs)} rows.",
                 soft_wrap=True,
             )
-            return None
+            return "stale"
 
         # H26/B20 (phase-9-backlog.md): the row-count check above can't catch
         # a same-length bank whose content silently changed since embedding
@@ -7410,18 +7467,18 @@ class ResumeEngine:
                 meta = json.load(f)
         except Exception as e:
             cli_art.console.print(
-                f"  {theme.colorize_icon('warning')} Could not read {emb_meta}: {e}. Skipping mine.",
+                f"  {theme.colorize_icon('warning')} Could not read {emb_meta}: {e}.",
                 soft_wrap=True,
             )
-            return None
+            return "stale"
         current_sha = bullets_sha(df["Bullet Point"].fillna("").tolist())
         if meta.get("bullets_sha") != current_sha:
             cli_art.console.print(
                 f"  {theme.colorize_icon('warning')} bullet_vectors_ge2_d768.npy is stale (bullet bank content "
-                "changed since it was built) -- run embed_bullet_bank.py again. Skipping mine.",
+                "changed since it was built).",
                 soft_wrap=True,
             )
-            return None
+            return "stale"
         return df, embs, current_sha
 
     def _backup_jd_embedding(self, jd_text: str, bank_len: int, current_sha: str):

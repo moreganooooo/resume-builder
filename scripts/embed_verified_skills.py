@@ -3,7 +3,8 @@ Matrix's calibration reference.
 
 Run this script whenever verified_tools.json changes. It embeds every
 verified tool/skill NAME (short phrases, e.g. "Salesforce CRM") using
-gemini-embedding-2 and saves:
+gemini-embedding-2, taking every name already embedded from
+embedding_cache.py so only new names reach the API, and saves:
 
   profiles/<profile>/knowledge_base/verified_skill_vectors_ge2_d768.npy
       Shape: (N, 768) float32 array, one row per unique tool/skill name.
@@ -37,7 +38,6 @@ import hashlib
 import json
 import os
 import sys
-import time
 
 import numpy as np
 
@@ -46,15 +46,17 @@ if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
 import cli_art  # noqa: E402
+import embedding_cache  # noqa: E402
 import profile_paths  # noqa: E402
 import theme  # noqa: E402
 from atomic_write import atomic_write  # noqa: E402
-from embed_bullet_bank import embed_batch  # noqa: E402
 from embed_bullet_bank import (  # noqa: E402
     BATCH_SIZE,
     EMBED_DIM,
     EMBED_MODEL,
     EMBED_SLEEP,
+    embed_batch,
+    vector_cache,
 )
 
 KB_DIR = profile_paths.kb_dir()
@@ -106,88 +108,124 @@ def load_anchored_flags(names: list) -> list[bool]:
     return [n.lower() in anchored for n in names]
 
 
-def load_checkpoint(expected_sha: str):
-    if os.path.exists(CHECKPOINT_PATH):
-        data = np.load(CHECKPOINT_PATH, allow_pickle=False)
-        saved_sha = str(data["names_sha"]) if "names_sha" in data else None
-        if saved_sha != expected_sha:
-            cli_art.console.print(
-                f"   {theme.colorize_icon('warning')}  Verified skills changed since this "
-                "checkpoint was saved -- discarding stale progress and starting over.",
-                soft_wrap=True,
-            )
-            os.remove(CHECKPOINT_PATH)
-            return [], 0
-        vectors = list(data["vectors"])
-        start_index = int(data["next_index"])
-        cli_art.console.print(
-            f"   {theme.colorize_icon('resume')}  Resuming from checkpoint: "
-            f"{start_index} skill names already embedded.",
-            soft_wrap=True,
-        )
-        return vectors, start_index
-    return [], 0
-
-
-def save_checkpoint(vectors: list, next_index: int, names_sha_value: str):
+def save_checkpoint(next_index: int, names_sha_value: str):
+    """Records progress (names with a vector so far); resuming itself comes
+    from the cache."""
     np.savez(
         CHECKPOINT_PATH,
-        vectors=np.array(vectors, dtype=np.float32),
         next_index=np.array(next_index),
         names_sha=np.array(names_sha_value),
     )
 
 
-def main():
+def index_is_current(names: list) -> bool:
+    """True when the saved matrix was built from exactly these names."""
+    try:
+        with open(META_PATH, "r", encoding="utf-8") as f:
+            meta = json.load(f)
+    except (OSError, ValueError):
+        return False
+    return meta.get("names_sha") == _names_sha(names) and os.path.exists(NPY_PATH)
+
+
+# A save that adds more names than this (a first run, a big import) leaves
+# the embedding to the menu's step instead of holding up the save.
+SAVE_EMBED_LIMIT = 40
+# Skills lists kept by names_sha, so a later check can tell which names
+# changed since a job was scored (picker._evaluation_is_stale).
+HISTORY_NAME = "verified_skill_names_history.json"
+HISTORY_KEEP = 20
+
+
+def _history_path() -> str:
+    """Beside the skill vectors, wherever NPY_PATH points."""
+    return os.path.join(os.path.dirname(NPY_PATH), HISTORY_NAME)
+
+
+def record_names(names: list, sha: str | None = None) -> None:
+    """Adds this skills list to the history under its names_sha (newest
+    last, the oldest dropped past HISTORY_KEEP)."""
+    sha = sha or _names_sha(names)
+    try:
+        with open(_history_path(), "r", encoding="utf-8") as f:
+            history = json.load(f)
+    except (OSError, ValueError):
+        history = {}
+    if sha in history:
+        return
+    history[sha] = names
+    while len(history) > HISTORY_KEEP:
+        history.pop(next(iter(history)))
+    with atomic_write(_history_path()) as f:
+        json.dump(history, f)
+
+
+def names_for_sha(sha: str) -> list | None:
+    """The skills list recorded under sha, or None if it was never seen."""
+    try:
+        with open(_history_path(), "r", encoding="utf-8") as f:
+            names = json.load(f).get(sha)
+    except (OSError, ValueError):
+        return None
+    return names if isinstance(names, list) else None
+
+
+def main(quiet: bool = False):
+    """Brings the skill vectors up to date, embedding only names the cache
+    lacks. quiet=True prints nothing (a save or build runs it)."""
+
+    def show(message: str) -> None:
+        if not quiet:
+            cli_art.console.print(message, soft_wrap=True)
+
+    def info(message: str) -> None:
+        if not quiet:
+            cli_art.cli_info(message)
+
     if not os.path.exists(TOOLS_JSON_PATH):
         raise FileNotFoundError(f"Verified tools file not found: {TOOLS_JSON_PATH}")
 
     names = load_verified_skill_names()
     anchored = load_anchored_flags(names)
     total = len(names)
-    cli_art.console.print(
-        f"{theme.colorize_icon('bullet_bank')} Loaded {total} unique verified skill/tool names",
-        soft_wrap=True,
+    show(
+        f"{theme.colorize_icon('bullet_bank')} Loaded {total} unique verified skill/tool names"
     )
     current_sha = _names_sha(names)
 
-    vectors, start_index = load_checkpoint(current_sha)
+    cache = vector_cache(os.path.dirname(NPY_PATH))
+    if index_is_current(names):
+        import embed_bullet_bank
 
-    remaining = total - start_index
-    n_batches = (remaining + BATCH_SIZE - 1) // BATCH_SIZE
-    est_secs = n_batches * EMBED_SLEEP
-    cli_art.console.print(
-        f"{theme.colorize_icon('build')} Embedding with {EMBED_MODEL} @ {EMBED_DIM}d",
-        soft_wrap=True,
+        embed_bullet_bank.seed_cache_from_index(cache, names, NPY_PATH)
+        record_names(names, current_sha)
+        info("Skill vectors already match verified_tools.json -- skipping.")
+        return
+
+    todo = cache.missing(names)
+    n_batches = (len(todo) + BATCH_SIZE - 1) // BATCH_SIZE
+    est_secs = max(n_batches - 1, 0) * EMBED_SLEEP
+    show(f"{theme.colorize_icon('build')} Embedding with {EMBED_MODEL} @ {EMBED_DIM}d")
+    info(
+        f"{len(todo)} of {total} names are new -> {n_batches} API call(s); "
+        "the rest come from the cache"
     )
-    cli_art.cli_info(
-        f"Batch size: {BATCH_SIZE} names/call -> {n_batches} API calls remaining"
+    info(f"Estimated time: ~{est_secs // 60}m {est_secs % 60}s")
+
+    already = total - len(todo)
+
+    def _progress(done: int, n: int) -> None:
+        info(f"Embedded {done}/{n} new name(s)")
+        save_checkpoint(already + done, current_sha)
+
+    embedding_cache.embed_missing(
+        cache, todo, embed_batch, BATCH_SIZE, EMBED_SLEEP, on_batch=_progress
     )
-    cli_art.cli_info(f"Estimated time: ~{est_secs // 60}m {est_secs % 60}s")
 
-    batch_num = 0
-    for batch_start in range(start_index, total, BATCH_SIZE):
-        batch_end = min(batch_start + BATCH_SIZE, total)
-        batch = names[batch_start:batch_end]
-        batch_num += 1
-
-        cli_art.cli_info(
-            f"Batch {batch_num}/{n_batches}  [names {batch_start+1}-{batch_end}/{total}]  "
-            f"{batch[0][:60]}"
-        )
-
-        vecs = embed_batch(batch)
-        vectors.extend(vecs)
-        save_checkpoint(vectors, batch_end, current_sha)
-
-        if batch_end < total:
-            time.sleep(EMBED_SLEEP)
-
-    matrix = np.array(vectors, dtype=np.float32)
+    matrix = cache.matrix_for(names)
     np.save(NPY_PATH, matrix)
-    cli_art.console.print(
-        f"\n{theme.colorize_icon('success')} Saved {matrix.shape} vector matrix -> {NPY_PATH}",
-        soft_wrap=True,
+    show(
+        f"\n{theme.colorize_icon('success')} Saved {matrix.shape} vector matrix -> {NPY_PATH}"
     )
 
     meta = {
@@ -200,20 +238,53 @@ def main():
     }
     with atomic_write(META_PATH) as f:
         json.dump(meta, f, indent=2)
-    cli_art.console.print(
-        f"{theme.colorize_icon('save')} Saved metadata sidecar -> {META_PATH}",
-        soft_wrap=True,
-    )
+    record_names(names, current_sha)
+    show(f"{theme.colorize_icon('save')} Saved metadata sidecar -> {META_PATH}")
 
     if os.path.exists(CHECKPOINT_PATH):
         os.remove(CHECKPOINT_PATH)
-        cli_art.cli_info("Checkpoint file removed.")
+        info("Checkpoint file removed.")
 
-    cli_art.console.print(
+    show(
         f"\n{theme.colorize_icon('complete')} Done. Run this script again whenever "
-        "verified_tools.json changes.",
-        soft_wrap=True,
+        "verified_tools.json changes."
     )
+
+
+def refresh(tools_path: str | None = None) -> str | None:
+    """Brings the skill vectors up to date after verified_tools.json
+    changes, usually with one API call. Returns None when they are current,
+    else a warning to show. Never raises: a failed embed must not undo the
+    save that called it, and the next save or build tries again. A tools
+    file other than this profile's (a test's temp copy) is left alone."""
+    if tools_path and os.path.abspath(tools_path) != os.path.abspath(TOOLS_JSON_PATH):
+        return None
+    try:
+        names = load_verified_skill_names()
+        if index_is_current(names):
+            return None
+        todo = vector_cache(os.path.dirname(NPY_PATH)).missing(names)
+        if len(todo) > SAVE_EMBED_LIMIT:
+            return (
+                f"{len(todo)} skill names need embedding, more than a save should wait "
+                "for. Run the Embed verified skills step; meaning-based skill matching "
+                "is off until then."
+            )
+        main(quiet=True)
+    except Exception as e:
+        return (
+            f"Skill vectors not updated ({e}). The save is kept and the next save or "
+            "build tries again; meaning-based skill matching is off until then."
+        )
+    try:
+        # Every Skills matrix computed against the old list, redone from
+        # cached vectors (no API calls) so the Jobs screen stays current.
+        import dashboard_actions
+
+        dashboard_actions.refresh_outdated_matrices()
+    except Exception as e:
+        return f"Skills matrices not refreshed ({e}); Shift+M on the Jobs screen redoes them."
+    return None
 
 
 if __name__ == "__main__":

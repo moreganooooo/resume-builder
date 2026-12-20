@@ -110,7 +110,7 @@ contain the JD's actual title, the tagline has failed regardless of how good it 
 - No parentheses; replace with commas or semicolons
 - Every Summary sentence is about the candidate. Never spend a sentence describing the employer, its mission, or its product ("Acme is a leading platform...")
 - Never write "resonates deeply" or "self-taught" in the Summary
-- Frame the candidate as an individual contributor. Team leadership appears as training, enablement, or mentoring, never "managed a team" or a manager title, unless the JD itself asks for people management
+- Frame the candidate as an individual contributor unless the JD asks for people management. True leadership facts the knowledge base supports (a promotion, coaching or training a team) may appear on any resume; a manager title or "managed a team" wording appears only when the JD itself asks for people management
 - Team-level figures (a stat the whole team produced) are labeled as the team's, never claimed as the candidate's own
 
 ### Summary Structural Archetypes

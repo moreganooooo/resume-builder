@@ -739,6 +739,44 @@ def _check_pronouns_outside_why(
     return violations
 
 
+# Wording from knowledge-base notes (verification tags, career commentary)
+# that a model copied onto the page in Oct 12 builds ("strongest validation
+# signals in the career arc of the author"). kb_sanitize strips these from
+# the prompt; this catches any that still get through.
+_INTERNAL_NOTE_PATTERNS = [
+    re.compile(r"\bvalidation signals?\b", re.IGNORECASE),
+    re.compile(r"\bcareer arc\b", re.IGNORECASE),
+    re.compile(r"\(verified\b", re.IGNORECASE),
+    re.compile(r"\bPREFERRED\b"),
+    re.compile(r"\bDF-\d{3,4}\b"),
+    re.compile(r"\bappropriate qualifier\b", re.IGNORECASE),
+    re.compile(r"\bnear-canonical\b", re.IGNORECASE),
+    re.compile(r"\bof the author\b", re.IGNORECASE),
+]
+
+
+def _check_internal_notes(resume_data: dict) -> list[str]:
+    """Flags knowledge-base note wording that leaked into resume text."""
+    fields = {
+        "TAGLINE": resume_data.get("TAGLINE", ""),
+        "SUMMARY_TEXT": _strip_html(resume_data.get("SUMMARY_TEXT", "")),
+        "WHY_TEXT": _strip_html(resume_data.get("WHY_TEXT", "")),
+    }
+    fields.update({f"SKILLS[{i}]": s for i, s in enumerate(resume_data.get("SKILLS", []))})
+    fields.update({f"BULLET[{i}]": b for i, b in enumerate(_all_bullets(resume_data))})
+    violations = []
+    for field_name, text in fields.items():
+        for pattern in _INTERNAL_NOTE_PATTERNS:
+            m = pattern.search(str(text or ""))
+            if m:
+                violations.append(
+                    f"Internal note leaked into {field_name}: {m.group(0)!r} in {text!r} "
+                    "-- that is commentary from the knowledge base, not a resume fact; remove it."
+                )
+                break
+    return violations
+
+
 def _extract_metric_signatures(text: str) -> list[tuple[str, str]]:
     """
     Returns (display_number, signature) pairs, one per genuine metric
@@ -3167,6 +3205,7 @@ def validate(
     any of them skips its checks rather than failing them."""
     violations: list[str] = []
     violations.extend(_check_forbidden_phrases(resume_data, style_rules))
+    violations.extend(_check_internal_notes(resume_data))
     violations.extend(_check_forbidden_openers(resume_data, style_rules))
     violations.extend(_check_unique_opening_verbs(resume_data, style_rules))
     violations.extend(_check_tagline_length(resume_data, style_rules))

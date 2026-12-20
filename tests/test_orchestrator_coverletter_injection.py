@@ -34,6 +34,10 @@ sys.path.insert(0, SCRIPTS_DIR)
 
 import jd_manager  # noqa: E402
 import orchestrator  # noqa: E402
+
+# tests/ itself, so `import sandbox` works when run standalone.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import sandbox  # noqa: E402
 import validate_coverletter  # noqa: E402
 
 # Verbatim (source retyped) from docs/review/phase-8-trust-secrets.md's
@@ -119,6 +123,7 @@ class TestKBTraceabilityAgainstRealPayload(unittest.TestCase):
 
     def setUp(self):
         self.engine = orchestrator.ResumeEngine()
+        sandbox.redirect_engine_outputs(self, self.engine)
 
     def test_fabricated_claims_are_not_traceable_to_the_real_kb(self):
         kb_corpus = self.engine.build_audit_static_prefix(include_evidence_guide=True)
@@ -156,6 +161,7 @@ class TestJobDescriptionDelimiting(unittest.TestCase):
 
     def setUp(self):
         self.engine = orchestrator.ResumeEngine()
+        sandbox.redirect_engine_outputs(self, self.engine)
         self.jd_path = os.path.join(os.path.dirname(__file__), "_tmp_jd_injection.json")
         jd_json = {
             "job_title": "Content Strategist",
@@ -228,6 +234,7 @@ class TestFullInjectionFlowThroughCoverLetterPath(unittest.TestCase):
 
     def setUp(self):
         self.engine = orchestrator.ResumeEngine()
+        sandbox.redirect_engine_outputs(self, self.engine)
         self.jd_path = os.path.join(
             os.path.dirname(__file__), "_tmp_jd_injection_e2e.json"
         )
