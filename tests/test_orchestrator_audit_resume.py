@@ -187,6 +187,10 @@ class TestAuditResume(unittest.TestCase):
 class TestAuditResumeRewritePath(unittest.TestCase):
 
     def setUp(self):
+        # A failed model is benched process-wide; keep that inside this class.
+        bench = patch.dict("gemini_client._benched_until", clear=True)
+        bench.start()
+        self.addCleanup(bench.stop)
         # ResumeEngine()/profile lookups resolve the ACTIVE profile, so this
         # class required one to already exist. A persona sandbox supplies a
         # complete profile of its own -- see tests/persona.py.

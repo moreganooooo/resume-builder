@@ -888,6 +888,10 @@ class TestRewriteEvidenceGuard(unittest.TestCase):
 class TestProcessBulletGemmaHandoff(unittest.TestCase):
 
     def setUp(self):
+        # A failed model is benched process-wide; keep that inside this class.
+        bench = patch.dict("gemini_client._benched_until", clear=True)
+        bench.start()
+        self.addCleanup(bench.stop)
         # Resolves the ACTIVE profile, so this class required one to already
         # exist -- see tests/persona.py.
         import persona
