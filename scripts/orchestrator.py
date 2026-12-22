@@ -2797,7 +2797,6 @@ def partition_violations(violations: list[str]) -> tuple[list[str], list[str]]:
             # the fix loop still gets a pass at it and auto_fix_banned_claims
             # remains the final cleanup.
             or v.startswith("Claims ledger:")
-            or v.startswith("Summary anchor:")
             # A thin category is a layout flaw with a deterministic repair
             # downstream (_fill_thin_skill_categories); it gets a fix attempt,
             # it never fails a build.
@@ -2808,6 +2807,27 @@ def partition_violations(violations: list[str]) -> tuple[list[str], list[str]]:
         else:
             fatal.append(v)
     return fatal, soft
+
+
+def blocking_violations(violations: list[str]) -> list[str]:
+    """What stops a finished resume from getting its finished name: every
+    fatal violation, plus any never-claim hit. A never-claim hit stays soft
+    while the build can still fix it, but it may not reach a sendable PDF."""
+    fatal, soft = partition_violations(violations)
+    return fatal + [v for v in soft if v.startswith("Claims ledger:")]
+
+
+def _draft_path(path: str) -> str:
+    """X_Resume.pdf -> X_Resume.DRAFT.pdf."""
+    root, ext = os.path.splitext(path)
+    return f"{root}.DRAFT{ext}"
+
+
+def _promote_drafts(final_paths: dict[str, str]) -> None:
+    """Gives a checked build its finished names. The PDF goes last: it is the
+    file that gets sent, so it only appears once its set is in place."""
+    for kind in ("json", "html", "docx", "pdf"):
+        os.replace(_draft_path(final_paths[kind]), final_paths[kind])
 
 
 def _repair_strip_trailing_punctuation(current_data: dict, violations) -> tuple:
@@ -9269,9 +9289,6 @@ class ResumeEngine:
 
         resume_data = GeminiClient.parse_json(resume_text)
         if resume_data:
-            # Underscore key: persists with the checkpoint so every later
-            # validate() pass checks the same anchor.
-            resume_data["_summary_anchor"] = self._summary_anchor()
             resume_data["_unsupported_asks"] = [
                 name for name, _ in getattr(self, "_unsupported_asks", [])
             ]
@@ -9483,14 +9500,6 @@ class ResumeEngine:
                 role_bullet_maximums=role_bullet_maximums,
                 role_metadata=role_metadata,
             )
-
-        # Retries reword the anchor fact with its numbers stripped, so
-        # code inserts it instead of asking again.
-        if any(v.startswith("Summary anchor:") for v in violations):
-            if claims_ledger.insert_anchor(resume_data):
-                violations = [
-                    v for v in violations if not v.startswith("Summary anchor:")
-                ]
 
         if violations:
             fatal_violations, soft_warnings = partition_violations(violations)
@@ -10651,6 +10660,36 @@ class ResumeEngine:
             style_rules_for_validation=style_rules_for_validation,
         )
 
+        def validate_final(data: dict) -> list[str]:
+            return validate_resume.validate(
+                data,
+                style_rules_for_validation,
+                role_roster,
+                role_bullet_minimums,
+                role_bullet_maximums=role_bullet_maximums,
+                bullet_tuples=bullet_tuples,
+            )
+
+        # Steps 5 and 5.5 each judged only what THEY changed. Look at the
+        # whole document once while it can still be repaired before layout.
+        blocking = blocking_violations(validate_final(resume_data))
+        if blocking:
+            cli_art.print_literal(
+                f"  Whole-resume check found {len(blocking)} blocking issue(s); repairing..."
+            )
+            repaired, remaining = repair_violations_surgically(
+                resume_data,
+                blocking,
+                style_rules_for_validation,
+                role_roster,
+                role_bullet_minimums,
+                bullet_tuples,
+                role_bullet_maximums=role_bullet_maximums,
+                role_metadata=role_metadata,
+            )
+            if len(blocking_violations(remaining)) < len(blocking):
+                resume_data = repaired
+
         # --- Step 6: Save output ---
         # Which posting this document was built for, and when. The resume
         # JSON otherwise says nothing about its own provenance -- the stem
@@ -10663,12 +10702,16 @@ class ResumeEngine:
             "job_key": job_key,
             "built_at": datetime.datetime.now().isoformat(timespec="seconds"),
         }
-        output_path = os.path.join(self.output_json_dir, output_filename)
+        # Everything is written under a DRAFT name and renamed only after the
+        # last check passes, so a finished filename always means a checked
+        # resume, and a blocked rebuild can't overwrite an earlier good one.
+        final_output_path = os.path.join(self.output_json_dir, output_filename)
+        output_path = _draft_path(final_output_path)
         try:
             with open(output_path, "w", encoding="utf-8") as f:
                 json.dump(resume_data, f, indent=2, ensure_ascii=False)
             cli_art.print_literal(
-                f"\n  Resume saved to: {cli_art._escape_markup(output_path)}"
+                f"\n  Draft saved to: {cli_art._escape_markup(output_path)}"
             )
         except Exception as e:
             cli_art.console.print(
@@ -10691,8 +10734,15 @@ class ResumeEngine:
             stem = output_filename[: -len("_Resume.json")]
         else:
             stem = _build_output_stem(jd_path)
-        html_out = os.path.join(self.output_html_dir, f"{stem}_Resume.html")
-        pdf_out = os.path.join(self.output_pdf_dir, f"{stem}_Resume.pdf")
+        final_paths = {
+            "json": final_output_path,
+            "html": os.path.join(self.output_html_dir, f"{stem}_Resume.html"),
+            "pdf": os.path.join(self.output_pdf_dir, f"{stem}_Resume.pdf"),
+            "docx": os.path.join(self.output_docx_dir, f"{stem}_Resume.docx"),
+        }
+        html_out = _draft_path(final_paths["html"])
+        pdf_out = _draft_path(final_paths["pdf"])
+        docx_out = _draft_path(final_paths["docx"])
         pdf_script = os.path.join(SCRIPT_DIR, "generate-pdf.mjs")
 
         os.makedirs(os.path.dirname(html_out), exist_ok=True)
@@ -10720,18 +10770,20 @@ class ResumeEngine:
         if _step is None:
             return {}
         max_trim_attempts, page_count, resume_data = _step
-        _step = self._validate_rendered_outputs(
+        if not self._validate_rendered_outputs(
+            docx_out=docx_out,
             jd_keywords=jd_keywords,
             max_trim_attempts=max_trim_attempts,
             output_path=output_path,
             page_count=page_count,
             pdf_out=pdf_out,
             resume_data=resume_data,
-            stem=stem,
-        )
-        if _step is None:
+        ):
             return {}
-        docx_out = _step
+        blocking = blocking_violations(validate_final(resume_data))
+        if blocking:
+            self._report_blocked_draft(blocking, checkpoint, job_key, pdf_out)
+            return {}
         coverage = self._report_keyword_coverage(
             jd_keywords=jd_keywords, jd_path=jd_path, resume_data=resume_data
         )
@@ -10741,18 +10793,15 @@ class ResumeEngine:
                 soft_wrap=True,
             )
             return {}
+        _promote_drafts(final_paths)
+        output_path, pdf_out = final_paths["json"], final_paths["pdf"]
 
         cli_art.console.print(
             f"  {theme.colorize_icon('success')} Pipeline complete! PDF → {pdf_out}",
             soft_wrap=True,
         )
         jd_manager.delete_checkpoint(job_key)
-        resume_data["_output_paths"] = {
-            "json": output_path,
-            "html": html_out,
-            "pdf": pdf_out,
-            "docx": docx_out,
-        }
+        resume_data["_output_paths"] = final_paths
         resume_data["_page_count"] = page_count
         os.environ["RESUME_BUILDER_LAST_PDF"] = pdf_out
 
@@ -11185,6 +11234,14 @@ class ResumeEngine:
                     + cli_art._escape_markup(", ".join(_filled))
                 )
 
+        # After every step that can add a skill, so nothing puts one back.
+        resume_data, _banned = claims_ledger.drop_banned_skills(resume_data)
+        if _banned:
+            cli_art.print_literal(
+                "  Removed never-claim skill(s): "
+                + cli_art._escape_markup(", ".join(_banned))
+            )
+
         for _role, _bullet in validate_resume.task_only_bullets(resume_data):
             cli_art.print_literal(
                 "  Task-only bullet (no result stated), "
@@ -11199,23 +11256,44 @@ class ResumeEngine:
 
         return resume_data
 
+    def _report_blocked_draft(self, blocking, checkpoint, job_key, pdf_out):
+        """Says why a finished resume stayed a draft, and clears the written
+        text from the checkpoint. Keeping it would make the next run resume
+        from the same text and stop at the same check, every time; the JD
+        keywords, mined bullets and audit are kept, since those were fine."""
+        cli_art.console.print(
+            f"  {theme.colorize_icon('error')} Final check found {len(blocking)} "
+            "problem(s), so this resume was kept as a draft. Don't send it as is:",
+            soft_wrap=True,
+        )
+        for v in blocking:
+            cli_art.print_literal(f"    - {cli_art._escape_markup(v)}")
+        cli_art.print_literal(f"    Draft: {cli_art._escape_markup(pdf_out)}")
+        logging.getLogger("resume_pipeline").warning(
+            f"build_tailored_resume kept as draft: {job_key}: {'; '.join(blocking)}"
+        )
+        for key in ("resume_data", "critique_data", "recommendation_actions"):
+            checkpoint.pop(key, None)
+        jd_manager.save_checkpoint(job_key, checkpoint)
+
     def _validate_rendered_outputs(
         self,
+        docx_out,
         jd_keywords,
         max_trim_attempts,
         output_path,
         page_count,
         pdf_out,
         resume_data,
-        stem,
-    ):
-        """Extracted step of build_tailored_resume."""
+    ) -> bool:
+        """Extracted step of build_tailored_resume. Renders the DOCX too;
+        False means the build failed."""
         if page_count > 2:
             cli_art.console.print(
                 f"  {theme.colorize_icon('error')} PDF still {page_count} pages after {max_trim_attempts} trim attempts.",
                 soft_wrap=True,
             )
-            return None
+            return False
 
         # Re-save after Step 7: page fitting can still change resume_data --
         # the Why backfill adds WHY_TEXT when the PDF has room, and trims drop
@@ -11259,7 +11337,7 @@ class ResumeEngine:
                 # unwrapped and unstyled for tests that assert on the
                 # literal substring.
                 print(f"    - {fatal}")
-            return None
+            return False
         if pdf_text_warnings:
             cli_art.console.print(
                 f"  {theme.colorize_icon('warning')} PDF text-layer check found {len(pdf_text_warnings)} potential issue(s) "
@@ -11278,18 +11356,17 @@ class ResumeEngine:
                 soft_wrap=True,
             )
 
-        docx_out = os.path.join(self.output_docx_dir, f"{stem}_Resume.docx")
         try:
             render_resume_docx(resume_data, docx_out)
         except Exception as e:
             cli_art.friendly_error(e, "creating the DOCX for this resume")
-            return None
+            return False
 
         # B18 (phase-9-backlog.md): reported before the pipeline claims
         # success, per the backlog item's own wording -- not gated. See
         # validate_resume.check_keyword_coverage()'s docstring for why a
         # missing keyword doesn't block the build.
-        return docx_out
+        return True
 
     def _report_keyword_coverage(self, jd_keywords, jd_path, resume_data):
         """Extracted step of build_tailored_resume."""

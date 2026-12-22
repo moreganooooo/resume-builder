@@ -91,64 +91,43 @@ class ClaimsLedgerTest(unittest.TestCase):
         self.assertEqual(claims_ledger.anchor_for(self.ledger, False), "")
         self.assertEqual(claims_ledger.anchor_block(""), "")
 
-    def test_check_anchor_needs_a_number_in_summary(self):
-        data = {
-            "_summary_anchor": "Owned 2,900+ accounts",
-            "SUMMARY_TEXT": "Generic opener.",
-        }
-        self.assertTrue(
-            claims_ledger.check_anchor(data)[0].startswith("Summary anchor:")
-        )
-        data["SUMMARY_TEXT"] = "Owned <b>2,900</b>+ school accounts."
-        self.assertEqual(claims_ledger.check_anchor(data), [])
-        self.assertEqual(claims_ledger.check_anchor({"SUMMARY_TEXT": "x"}), [])
-        data = {
-            "_summary_anchor": "Generated $1M+, beating target by 17%",
-            "SUMMARY_TEXT": "Leader with 10+ years.",
-        }
-        self.assertEqual(len(claims_ledger.check_anchor(data)), 1)
+    def test_anchor_is_offered_not_required(self):
+        block = claims_ledger.anchor_block("Owned 2,900+ accounts")
+        self.assertIn("OPTIONAL", block)
+        self.assertIn("Owned 2,900+ accounts", block)
 
-    def test_insert_anchor_after_first_sentence(self):
+    def test_banned_skill_is_dropped_and_the_rest_kept(self):
         data = {
-            "_summary_anchor": "Generated $1M+, beating target by 17%",
-            "SUMMARY_TEXT": "<strong>Leader with 10+ years.</strong> Builds sequences.",
+            "SKILLS": [
+                "**Accounts:** Territory Management, Renewals, Outreach",
+                "**Retention:** Renewals",
+                "**Tools:** Salesforce",
+            ]
         }
-        self.assertTrue(claims_ledger.insert_anchor(data))
+        cleaned, removed = claims_ledger.drop_banned_skills(data, self.ledger)
         self.assertEqual(
-            data["SUMMARY_TEXT"],
-            "<strong>Leader with 10+ years.</strong> "
-            "Generated $1M+, beating target by 17%. Builds sequences.",
+            cleaned["SKILLS"],
+            ["**Accounts:** Territory Management, Outreach", "**Tools:** Salesforce"],
         )
-        self.assertEqual(claims_ledger.check_anchor(data), [])
-        self.assertFalse(claims_ledger.insert_anchor(data))
+        self.assertEqual(removed, ["Renewals", "Renewals"])
+        self.assertEqual(len(data["SKILLS"]), 3)  # input untouched
 
-    def test_insert_anchor_replaces_numberless_rewording(self):
-        data = {
-            "_summary_anchor": "First outbound hire to generate $1M+",
-            "SUMMARY_TEXT": "Leader. First outbound hire to beat goals. Builds sequences.",
-        }
-        claims_ledger.insert_anchor(data)
+    def test_clean_skills_are_returned_unchanged(self):
+        data = {"SKILLS": ["**Tools:** Salesforce; Outreach.io"]}
         self.assertEqual(
-            data["SUMMARY_TEXT"],
-            "Leader. First outbound hire to generate $1M+. Builds sequences.",
+            claims_ledger.drop_banned_skills(data, self.ledger), (data, [])
         )
 
-    def test_insert_anchor_replaces_reworded_subject(self):
-        data = {
-            "_summary_anchor": "First outbound hire to generate $1M+",
-            "SUMMARY_TEXT": "Leader. As the inaugural outbound hire, I beat goals. Builds.",
-        }
-        claims_ledger.insert_anchor(data)
-        self.assertEqual(
-            data["SUMMARY_TEXT"],
-            "Leader. First outbound hire to generate $1M+. Builds.",
-        )
-
-    def test_anchor_violation_is_soft(self):
+    def test_never_claim_hit_blocks_the_finished_file_but_not_a_fix_attempt(self):
         import orchestrator
 
-        hard, soft = orchestrator.partition_violations(["Summary anchor: missing"])
-        self.assertEqual((hard, len(soft)), ([], 1))
+        hit = "Claims ledger: Skills claims 'Upselling', ..."
+        widow = "Bullet is 110 chars and leaves only a short widow"
+        self.assertEqual(orchestrator.partition_violations([hit])[0], [])
+        self.assertEqual(
+            orchestrator.blocking_violations([hit, widow, "Metric '17%' twice"]),
+            ["Metric '17%' twice", hit],
+        )
 
     def test_unsupported_asks_names_jd_gaps(self):
         asks = claims_ledger.unsupported_asks(

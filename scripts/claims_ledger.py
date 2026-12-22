@@ -114,64 +114,60 @@ def check_resume(resume_data: dict, ledger: dict | None = None) -> list[str]:
 
 
 def anchor_for(ledger: dict, clerical: bool) -> str:
-    """The Summary anchor for this build's track -- code picks it so the
-    builder can't open on generic filler instead of the strongest fact."""
+    """The strong, verified fact this build's track may offer the Summary."""
     return str(ledger["anchors"].get("clerical" if clerical else "sales_marketing", ""))
 
 
 def anchor_block(anchor: str) -> str:
+    """Offers the fact; never requires it. It used to be mandatory, with code
+    inserting it when the model left it out. That put "First outbound hire to
+    generate $1M+" on copywriting resumes, and repeated a number already in a
+    bullet: the cause of all 8 validator failures in the 2026-12-20 gate."""
     if not anchor:
         return ""
     return (
-        "=== SUMMARY ANCHOR ===\n"
-        "The Summary's first or second sentence must carry this verified fact, "
-        f"numbers intact (rephrasing is fine): {anchor}"
+        "=== OPTIONAL SUMMARY FACT ===\n"
+        "This verified fact is available for the Summary. Use it only if it is "
+        "among the strongest proof for THIS job; when another fact suits the job "
+        "better, leave it out. If you use it, keep its numbers intact and keep "
+        "those numbers out of the bullets, since each figure may appear only "
+        f"once: {anchor}"
     )
 
 
-def check_anchor(resume_data: dict) -> list[str]:
-    """Soft "Summary anchor:" violation when none of the anchor's numbers
-    reach the Summary. Reads resume_data["_summary_anchor"], set at build."""
-    anchor = resume_data.get("_summary_anchor") or ""
-    numbers = re.findall(r"\d[\d,.]*", anchor)
-    summary = re.sub(r"<[^>]+>", "", resume_data.get("SUMMARY_TEXT") or "")
-    # Whole numbers only: "$1M+" must not pass on the 1 in "10+ years".
-    if not numbers or any(
-        re.search(rf"(?<![\d,.]){re.escape(n)}(?![\d,])", summary) for n in numbers
-    ):
-        return []
-    return [
-        f"Summary anchor: the Summary leaves out the track's anchor fact: {anchor!r}. "
-        "Work it into the first or second sentence, numbers intact."
-    ]
+def drop_banned_skills(
+    resume_data: dict, ledger: dict | None = None
+) -> tuple[dict, list[str]]:
+    """Removes each ledger hit from the SKILLS lines, returning (resume_data,
+    removed items). A skill is a list entry, so unlike a sentence it can be
+    taken out without a model call. Later steps top SKILLS up from the JD's
+    own keywords, which is how "Upselling" shipped twice on 2026-12-20."""
+    ledger = ledger if ledger is not None else load()
+    skills = resume_data.get("SKILLS")
+    if not isinstance(skills, list):
+        return resume_data, []
+    removed: list[str] = []
+    kept_lines: list = []
+    for line in skills:
+        if not isinstance(line, str) or not find_in_text(line, ledger):
+            kept_lines.append(line)
+            continue
+        header, items = _split_skills_line(line)
+        kept: list[str] = []
+        for item in items:
+            (removed if find_in_text(item, ledger) else kept).append(item)
+        if kept:
+            kept_lines.append(header + ", ".join(kept))
+    if not removed:
+        return resume_data, []
+    return {**resume_data, "SKILLS": kept_lines}, removed
 
 
-def insert_anchor(resume_data: dict) -> bool:
-    """Puts the anchor in as the Summary's second sentence when the model
-    dropped its numbers. Retries reworded the fact into "beating initial
-    targets" with the numbers gone, so code places it instead. True if
-    the Summary changed."""
-    if not check_anchor(resume_data):
-        return False
-    anchor = resume_data["_summary_anchor"].strip().rstrip(".") + "."
-    summary = resume_data.get("SUMMARY_TEXT") or ""
-    # After the first sentence; </strong> closes a bolded opener.
-    m = re.search(r"[.!?](?:</strong>)?\s+", summary)
-    if m:
-        rest = summary[m.end() :]
-        # The model's numberless rewording of the anchor reuses its subject
-        # ("First outbound hire", "As the inaugural outbound hire"); replace
-        # that sentence rather than repeat the fact.
-        subject = " ".join(re.findall(r"[a-z]+", anchor.lower())[1:3])
-        end = re.search(r"[.!?](?:\s+|$)|$", rest)
-        assert end is not None  # the trailing "|$" always matches
-        if subject and subject in rest[: end.start()].lower():
-            rest = rest[end.end() :]
-        summary = f"{summary[:m.end()]}{anchor} {rest}".rstrip()
-    else:
-        summary = f"{summary} {anchor}".strip()
-    resume_data["SUMMARY_TEXT"] = summary
-    return True
+def _split_skills_line(line: str) -> tuple[str, list[str]]:
+    """("**Category:** ", [items]) for one SKILLS line."""
+    m = re.match(r"^(\*\*.+?\*\*[:\-]?\s*)(.*)$", line)
+    header, rest = m.groups() if m else ("", line)
+    return header, [p.strip() for p in re.split(r"[,;|]", rest) if p.strip()]
 
 
 def unsupported_asks(jd_text: str, ledger: dict) -> list[tuple[str, str]]:

@@ -163,6 +163,11 @@ class TestResumeDocxExport(unittest.TestCase):
         self._roster_patch.start()
         self.addCleanup(self._roster_patch.stop)
 
+        # Rendering is faked, so there are no draft files to rename.
+        self._promote_patch = patch("orchestrator._promote_drafts")
+        self._promote_patch.start()
+        self.addCleanup(self._promote_patch.stop)
+
         def _regex_parse_pdf_result(stdout, pdf_path=None):
             m = re.search(r"Pages:\s*(\d+)", stdout)
             page_count = int(m.group(1)) if m else None

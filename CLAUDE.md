@@ -74,6 +74,10 @@ Tailors a resume per job description using Gemini/Gemma, then renders it to PDF.
 - Completed JDs move to the active profile's `completed/` folder;
   expired JDs move to `expired/`; history logs to
   `jds/<profile>/jd_tracker_log.csv` (gitignored).
+- Builds are written as `*_Resume.DRAFT.*` and renamed only after one last
+  check of the whole resume passes. A build that stays `.DRAFT` failed that
+  check (`orchestrator.blocking_violations`): the reasons are printed, the JD
+  stays pending, and an earlier finished PDF is left alone.
 - Interrupted runs resume from `output/<profile>/checkpoints/<job_key>.json`
   instead of restarting — don't delete that folder mid-run.
 - `resume sample` (`scripts/build_sample.py`) is a QA smoke test: runs the

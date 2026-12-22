@@ -109,6 +109,12 @@ class TestBuildCheckpointResume(unittest.TestCase):
         self._pdf_exists_patch.start()
         self.addCleanup(self._pdf_exists_patch.stop)
 
+        # Rendering is faked, so there are no draft files to rename.
+        # test_finished_names_* below puts the real function back.
+        self._promote_patch = patch("orchestrator._promote_drafts")
+        self._promote_patch.start()
+        self.addCleanup(self._promote_patch.stop)
+
         # research_company() gained a third tier (2026-08-11) that falls back
         # to the JD's own text, so it now always makes a CompanyResearchSchema
         # extraction call -- where before, a fixture with no company_website
@@ -198,6 +204,130 @@ class TestBuildCheckpointResume(unittest.TestCase):
                 for c in mock_generate.call_args_list
             )
         )
+
+    def _build_writing_real_files(self, violations_after_render):
+        """Builds with a renderer that writes real (stub) files, an earlier
+        good PDF already in place, and a validator that turns up
+        `violations_after_render` only once the resume has been laid out."""
+        jd_manager.save_checkpoint(
+            self.job_key,
+            {
+                "jd_keywords": {"hard_skills": ["python"]},
+                "bullet_tuples": [
+                    ["Shipped a widget platform used by 10k users.", "Acme", "eng"]
+                ],
+            },
+        )
+        rendered = []
+
+        def write_file(path, text):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+
+        def fake_generate(*args, **kwargs):
+            schema = kwargs.get("response_schema")
+            if schema is orchestrator.CritiqueSchema:
+                return (_pass_critique_json(), {})
+            if schema is orchestrator.TemplateSchema:
+                return (json.dumps({"SUMMARY": "Test summary."}), {})
+            return (
+                json.dumps(
+                    {
+                        "summary_alignment_score": 90,
+                        "skills_relevance_score": 90,
+                        "overall_fit_score": 90,
+                        "flags": [],
+                        "recommendations": [],
+                    }
+                ),
+                {},
+            )
+
+        def fake_render(_data, path):
+            rendered.append(path)
+            write_file(path, "new")
+
+        def fake_pdf(cmd, *args, **kwargs):
+            for part in cmd:
+                if str(part).endswith(".pdf"):
+                    write_file(part, "new")
+            return MagicMock(returncode=0, stdout="Pages: 2\n", stderr="")
+
+        stem = "TESTONLY_final_check"
+        pdf = os.path.join(self.engine.output_pdf_dir, f"{stem}_Resume.pdf")
+        write_file(pdf, "earlier good resume")
+        self._promote_patch.stop()
+        try:
+            with (
+                patch("orchestrator.GeminiClient.generate", side_effect=fake_generate),
+                patch("orchestrator.render_html", side_effect=fake_render),
+                patch("orchestrator.subprocess.run", side_effect=fake_pdf),
+                patch(
+                    "orchestrator.render_resume_docx",
+                    side_effect=lambda _data, path: write_file(path, "new"),
+                ),
+                patch(
+                    "orchestrator.validate_resume.validate",
+                    side_effect=lambda *a, **k: (
+                        list(violations_after_render) if rendered else []
+                    ),
+                ),
+                contextlib.redirect_stdout(io.StringIO()) as out,
+            ):
+                result = self.engine.build_tailored_resume(
+                    jd_path=self.jd_path,
+                    master_resume={},
+                    output_filename=f"{stem}_Resume.json",
+                    job_key=self.job_key,
+                )
+        finally:
+            self._promote_patch.start()
+        names = {
+            name
+            for folder in (
+                self.engine.output_json_dir,
+                self.engine.output_html_dir,
+                self.engine.output_pdf_dir,
+                self.engine.output_docx_dir,
+            )
+            for name in os.listdir(folder)
+            if name.startswith(stem)
+        }
+        with open(pdf, encoding="utf-8") as f:
+            return result, names, f.read(), out.getvalue()
+
+    def test_finished_names_are_given_only_after_the_final_check_passes(self):
+        result, names, pdf_text, _ = self._build_writing_real_files([])
+        self.assertTrue(result)
+        self.assertEqual(
+            names,
+            {
+                f"TESTONLY_final_check_Resume.{ext}"
+                for ext in ("json", "html", "pdf", "docx")
+            },
+        )
+        self.assertEqual(pdf_text, "new")
+
+    def test_blocked_resume_stays_a_draft_and_keeps_the_earlier_pdf(self):
+        problem = "Metric '17%' should appear only once across the resume"
+        result, names, pdf_text, printed = self._build_writing_real_files([problem])
+        self.assertEqual(result, {})
+        self.assertEqual(pdf_text, "earlier good resume")
+        self.assertIn("TESTONLY_final_check_Resume.DRAFT.pdf", names)
+        self.assertNotIn("TESTONLY_final_check_Resume.json", names)
+        self.assertIn(problem, printed)
+        self.assertNotIn("Pipeline complete!", printed)
+        # The next run rewrites the text but keeps the work before it.
+        checkpoint = jd_manager.load_checkpoint(self.job_key)
+        self.assertIn("jd_keywords", checkpoint)
+        self.assertNotIn("resume_data", checkpoint)
+
+    def test_layout_warning_alone_does_not_block(self):
+        result, *_ = self._build_writing_real_files(
+            ["Bullet is 110 chars and leaves only a short widow"]
+        )
+        self.assertTrue(result)
 
     @patch("orchestrator.subprocess.run")
     @patch("orchestrator.render_html")
@@ -1803,10 +1933,13 @@ class TestBuildCheckpointResume(unittest.TestCase):
         # snapshot each candidate is diffed against); every candidate after
         # that must fail. A violation absent from the baseline is genuinely
         # introduced by this recommendation, so once EVERY attempt has
-        # introduced one the recommendation is discarded.
-        mock_validate.side_effect = [[], []] + [
-            ["FAKE VIOLATION FOR TEST"]
-        ] * orchestrator.RECOMMENDATION_MAX_ATTEMPTS
+        # introduced one the recommendation is discarded. The last two are the
+        # whole-resume checks before and after layout.
+        mock_validate.side_effect = (
+            [[], []]
+            + [["FAKE VIOLATION FOR TEST"]] * orchestrator.RECOMMENDATION_MAX_ATTEMPTS
+            + [[], []]
+        )
 
         with patch.object(self.engine, "mine_bullet_bank"):
             result = self.engine.build_tailored_resume(
@@ -1920,7 +2053,10 @@ class TestBuildCheckpointResume(unittest.TestCase):
         self.assertEqual(result["_critique"]["overall_fit_score"], 93)
 
         # And it has to reach DISK, which is what the viewer reads.
-        saved_path = os.path.join(self.engine.output_json_dir, self.output_filename)
+        # (Under its draft name: renaming is faked in this class.)
+        saved_path = orchestrator._draft_path(
+            os.path.join(self.engine.output_json_dir, self.output_filename)
+        )
         with open(saved_path, "r", encoding="utf-8") as f:
             saved = json.load(f)
         self.assertEqual(saved["_critique"]["overall_fit_score"], 93)
@@ -2007,8 +2143,9 @@ class TestBuildCheckpointResume(unittest.TestCase):
             returncode=0, stdout="\u25a4 Pages: 2\n", stderr=""
         )
         # Step 4 (call 1), the pre-loop baseline (call 2), the failing first
-        # attempt (call 3), then a clean retry.
-        mock_validate.side_effect = [[], [], ["FAKE VIOLATION FOR TEST"], []]
+        # attempt (call 3), a clean retry, then the whole-resume checks before
+        # and after layout.
+        mock_validate.side_effect = [[], [], ["FAKE VIOLATION FOR TEST"], [], [], []]
 
         with patch.object(self.engine, "mine_bullet_bank"):
             result = self.engine.build_tailored_resume(

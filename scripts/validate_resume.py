@@ -762,7 +762,9 @@ def _check_internal_notes(resume_data: dict) -> list[str]:
         "SUMMARY_TEXT": _strip_html(resume_data.get("SUMMARY_TEXT", "")),
         "WHY_TEXT": _strip_html(resume_data.get("WHY_TEXT", "")),
     }
-    fields.update({f"SKILLS[{i}]": s for i, s in enumerate(resume_data.get("SKILLS", []))})
+    fields.update(
+        {f"SKILLS[{i}]": s for i, s in enumerate(resume_data.get("SKILLS", []))}
+    )
     fields.update({f"BULLET[{i}]": b for i, b in enumerate(_all_bullets(resume_data))})
     violations = []
     for field_name, text in fields.items():
@@ -3252,7 +3254,6 @@ def validate(
     import claims_ledger
 
     violations.extend(claims_ledger.check_resume(resume_data))
-    violations.extend(claims_ledger.check_anchor(resume_data))
     violations.extend(_check_admin_claims_in_prose(resume_data))
     violations.extend(_check_near_duplicate_bullets(resume_data))
     violations.extend(_check_verb_fit(resume_data))
