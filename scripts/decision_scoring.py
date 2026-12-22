@@ -206,7 +206,7 @@ def request(context: str, questions: dict, policy: str) -> dict:
 
     Raises on anything else, and when an answer is missing or mistyped.
     """
-    body = {
+    body: dict[str, Any] = {
         "model": MODEL,
         "input": f"=== SCORING RULES ===\n{policy}\n\n{context}",
         "questions": questions,
