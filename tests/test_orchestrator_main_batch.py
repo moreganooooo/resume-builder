@@ -48,15 +48,15 @@ class TestMainBatchMode(unittest.TestCase):
         )
         self._applications_md_patcher.start()
 
-        # run_pipeline() now takes a pre-run KB snapshot (B13); without this,
-        # every test below (main() -> run_pipeline(), never mocked) would
-        # copy the real active profile's actual knowledge_base/ into its
-        # real data/<profile>/kb_snapshots/ on every test run.
-        self._snapshot_patcher = patch("orchestrator.kb_snapshot.snapshot_kb")
-        self.mock_snapshot_kb = self._snapshot_patcher.start()
+        # run_pipeline() saves a version of the profile's data first; every
+        # test below reaches it through main(), which is never mocked.
+        self._history_patcher = patch(
+            "orchestrator.kb_history.save_quietly", return_value=""
+        )
+        self.mock_save_history = self._history_patcher.start()
 
     def tearDown(self):
-        self._snapshot_patcher.stop()
+        self._history_patcher.stop()
         orchestrator.jd_manager.COMPLETED_DIR = self._real_completed_dir
         self._applications_md_patcher.stop()
         for root, dirs, files in os.walk(self.tmp_dir, topdown=False):
@@ -99,9 +99,8 @@ class TestMainBatchMode(unittest.TestCase):
         self.assertFalse(os.path.exists(self.good_path))
         # A failed JD stays in place (pending) for the next run to retry.
         self.assertTrue(os.path.exists(self.bad_path))
-        # B13: a pre-run KB snapshot happens once per run_pipeline() call,
-        # before any JD is processed.
-        self.mock_snapshot_kb.assert_called_once_with()
+        # One version of the profile's data is saved per run_pipeline() call.
+        self.mock_save_history.assert_called_once()
 
     @patch("orchestrator.jd_manager.JDTracker")
     @patch("orchestrator.jd_manager.get_pending_jds")

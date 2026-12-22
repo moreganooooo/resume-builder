@@ -1455,6 +1455,14 @@ HELP_SECTIONS = [
                 "resume verify-sync",
                 "check Syncthing folders, ignore rules, and database state",
             ),
+            (
+                "resume history",
+                "list saved versions of your profile data (add a file name for one file)",
+            ),
+            (
+                "resume history <file> --restore <version>",
+                "put one file back to a saved version",
+            ),
             ("resume test", "run the full test suite (compact: dots + summary)"),
             ("resume test -v", "same, but lists every test by name"),
             ("resume test -vv", "same, but shows the app's own logging too"),

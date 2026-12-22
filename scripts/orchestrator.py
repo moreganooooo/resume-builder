@@ -61,8 +61,8 @@ import claims_ledger
 import cli_art
 import critique_recs
 import jd_manager
+import kb_history
 import kb_sanitize
-import kb_snapshot
 import liveness
 import location_filter
 import normalize_resume
@@ -11784,6 +11784,15 @@ def _load_master_resume(master_resume_path):
         return {}
 
 
+def _save_history() -> None:
+    """Saves a version of the profile's data before a run touches it."""
+    problem = kb_history.save_quietly("before a pipeline run")
+    if problem:
+        cli_art.console.print(
+            f"  {theme.colorize_icon('warning')} {problem}", soft_wrap=True
+        )
+
+
 def _record_build_outcome(
     result,
     path,
@@ -11850,7 +11859,7 @@ def run_pipeline(jd_path=None, master_resume_path=None, output_filename=None):
     (completed_count, failed_count) rather than exiting, so callers other
     than the CLI (e.g. scripts/cli.py) can decide how to report failure.
     """
-    kb_snapshot.snapshot_kb()
+    _save_history()
 
     logger, log_path = _init_pipeline_logger()
     master_resume = _load_master_resume(master_resume_path)
@@ -12020,7 +12029,7 @@ def run_application_package(
     Runs the full 4-artifact application package pipeline for a single JD or all pending JDs.
     Returns (completed_count, failed_count).
     """
-    kb_snapshot.snapshot_kb()
+    _save_history()
 
     master_resume = _load_master_resume(master_resume_path)
 

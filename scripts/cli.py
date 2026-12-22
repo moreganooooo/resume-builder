@@ -1293,6 +1293,48 @@ def timeline_cmd(job_id_or_query: str, profile: str | None = None):
     application_timeline.render_application_timeline_terminal(res)
 
 
+@cli.command(name="history")
+@click.argument("file", required=False)
+@click.option("--restore", "version", default=None, help="Version to put FILE back to.")
+@click.option(
+    "--save", "note", default=None, help="Save a version now, with this note."
+)
+def history_cmd(file, version, note):
+    """Saved versions of your profile data, newest first.
+
+    \b
+    resume history                        everything
+    resume history cv.md                  one file
+    resume history cv.md --restore 1a2b3c put that version back
+    resume history --save "before edits"  save one now
+    """
+    import kb_history
+
+    if version and not file:
+        raise click.UsageError("--restore needs the FILE to put back.")
+    try:
+        if note:
+            changed = sum(kb_history.save(note).values())
+            cli_art.console.print(f"Saved {changed} changed file(s).")
+            return
+        if version:
+            path = kb_history.restore(file, version)
+            cli_art.console.print(f"Restored {path}", soft_wrap=True)
+            return
+        rows = kb_history.versions(file)
+    except kb_history.HistoryError as e:
+        cli_art.display_error(str(e))
+        sys.exit(1)
+    if not rows:
+        cli_art.console.print("No saved versions yet.")
+    for row_version, date, message, label in rows:
+        cli_art.console.print(
+            f"{row_version}  {date}  {label:<7}  {message}",
+            soft_wrap=True,
+            markup=False,
+        )
+
+
 @cli.command(name="sent")
 @click.argument("query", required=False)
 @click.option("--kind", default=None, help="Kind of role (marketing, content, ...).")
