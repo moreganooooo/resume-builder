@@ -444,7 +444,9 @@ def _merge(
 ) -> Slots:
     """The finished sentences so far. A new one takes its place unless it repeats
     a bullet, which goes in `wrong`; an older one fills a place the new draft
-    got wrong, unless the new draft now tells that story elsewhere."""
+    got wrong, unless the new draft now tells that story elsewhere. A Why
+    sentence that repeats the Summary goes in `wrong` too: a finished sentence
+    is never rewritten, so two that clash would block every later draft."""
     out: Slots = {}
     for part in PARTS:
         new = {}
@@ -460,6 +462,16 @@ def _merge(
             if slot not in new and not told & _stories(sentences, about)
         }
         out[part] = {**old, **new}
+    summary = " ".join(s.text for slot in out["SUMMARY"].values() for s in slot)
+    for part in PARTS[1:]:
+        for slot, sentences in list(out[part].items()):
+            text = " ".join(s.text for s in sentences)
+            if repeats := validate_resume._check_cross_section_redundancy(
+                {"SUMMARY_TEXT": summary, "WHY_TEXT": text}
+            ):
+                problem = f"{text!r} repeats the Summary: {repeats[0]}"
+                wrong.setdefault((part, slot), []).append(problem)
+                del out[part][slot]
     return out
 
 

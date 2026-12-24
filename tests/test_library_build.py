@@ -170,6 +170,27 @@ class FactCheckTest(unittest.TestCase):
         self.assertEqual(self.merge({}, {0: ("I sold 40 kilos.", "a")}, wrong), {})
         self.assertIn("repeats a finished bullet", wrong[("SUMMARY", 0)][0])
 
+    def test_a_why_that_repeats_the_summary_is_sent_back(self):
+        def slots(summary, why):
+            made = {part: {} for part in lb.PARTS}
+            for part, text in (("SUMMARY", summary), ("WHY_SECOND", why)):
+                if text:
+                    made[part][0] = [lb.cited_text.Sentence(text, ["calm"])]
+            return made
+
+        shared = "I am curious about what good tea can do for a team."
+        # Whichever of the two was finished first, the Why gives way.
+        for kept, said in (
+            (slots("", ""), slots(shared, shared)),
+            (slots(shared, ""), slots("", shared)),
+            (slots("", shared), slots(shared, "")),
+        ):
+            wrong = {}
+            out = lb._merge(kept, said, wrong, [], {"calm"})
+            self.assertEqual(len(out["SUMMARY"]), 1)
+            self.assertEqual(out["WHY_SECOND"], {})
+            self.assertIn("repeats the Summary", wrong[("WHY_SECOND", 0)][0])
+
     def assemble(self, *why):
         said = {p: [] for p in lb.PARTS}
         said["SUMMARY"] = [lb.cited_text.Sentence(t, ["a"]) for t in ("One.", "Two.")]
