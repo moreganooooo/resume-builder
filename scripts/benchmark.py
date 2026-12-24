@@ -102,7 +102,9 @@ def _engine_for(out_dir: str):
     return engine
 
 
-def run_one(label: str, entry: dict, n: int, library: bool = False) -> dict:
+def run_one(
+    label: str, entry: dict, n: int, library: bool = False, ai: bool = True
+) -> dict:
     """Builds one JD once into its run folder. Never raises: a failed build
     is a benchmark result, not a crash."""
     out_dir = _run_dir(label, entry["id"], n)
@@ -125,12 +127,14 @@ def run_one(label: str, entry: dict, n: int, library: bool = False) -> dict:
         if library:
             import library_build
 
-            built = library_build.build(engine, jd_copy, job_key=job_key)
+            built = library_build.build(engine, jd_copy, job_key=job_key, ai=ai)
         else:
             built = engine.build_tailored_resume(
                 jd_path=jd_copy, master_resume={}, job_key=job_key, interactive=False
             )
         result["ok"] = bool(built)
+        if built and library:
+            result["level"] = built["_build_meta"]["level"]
     except Exception:  # pylint: disable=broad-except
         result["error"] = traceback.format_exc()
     result["seconds"] = round(time.monotonic() - started, 1)
@@ -144,7 +148,11 @@ def run_one(label: str, entry: dict, n: int, library: bool = False) -> dict:
 
 
 def run(
-    label: str, runs: int = 3, only: list[str] | None = None, library: bool = False
+    label: str,
+    runs: int = 3,
+    only: list[str] | None = None,
+    library: bool = False,
+    ai: bool = True,
 ) -> None:
     """Builds every benchmark JD `runs` times. Re-running skips any run
     folder that already has a result.json, so an interrupted batch resumes."""
@@ -157,9 +165,10 @@ def run(
             ):
                 continue
             cli_art.console.rule(f"Benchmark {label}: {entry['id']} run {n}/{runs}")
-            res = run_one(label, entry, n, library)
+            res = run_one(label, entry, n, library, ai)
             print(
-                f"[bench] {entry['id']} run{n}: {'ok' if res['ok'] else 'FAILED'} "
+                f"[bench] {entry['id']} run{n}: "
+                f"{res.get('level') or 'ok' if res['ok'] else 'FAILED'} "
                 f"in {res['seconds']}s",
                 flush=True,
             )

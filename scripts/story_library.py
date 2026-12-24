@@ -79,6 +79,29 @@ class Story:
         return [ln for ln in self.lines if not ln.hold]
 
 
+@dataclass
+class FrameLine:
+    """One approved Summary sentence, able to stand without its neighbors."""
+
+    text: str
+    sources: list[str]  # ids of stories and `about` entries
+    opens: bool = False  # says who the candidate is, so it can only come first
+    hold: str = ""
+
+
+@dataclass
+class Frame:
+    """The approved text around the bullets, for one kind of job."""
+
+    id: str
+    tagline: str
+    summary: list[FrameLine]
+    skills: list[str]
+    office: bool = False
+    titles: list[str] = field(default_factory=list)  # words in the titles it suits
+    fields: dict = field(default_factory=dict)  # education choices
+
+
 def path(profile: str | None = None) -> str:
     return os.path.join(profile_paths.kb_dir(profile), FILENAME)
 
@@ -174,6 +197,26 @@ def load_skills(profile: str | None = None) -> list[str]:
     if not isinstance(raw, list) or not all(isinstance(x, str) for x in raw):
         raise LibraryError("skills: must be a list of names")
     return raw
+
+
+def load_frames(profile: str | None = None) -> list[Frame]:
+    """Approved taglines, Summary sentences and Skills rows, by kind of job."""
+    try:
+        with open(path(profile), encoding="utf-8") as f:
+            raw = (yaml.safe_load(f) or {}).get("frames") or []
+    except (OSError, yaml.YAMLError) as e:
+        raise LibraryError(f"can't read frames: {e}") from e
+    found = []
+    for n, item in enumerate(raw, 1):
+        try:
+            lines = [
+                FrameLine(**{**ln, "text": " ".join(ln["text"].split())})
+                for ln in item["summary"]
+            ]
+            found.append(Frame(**{**item, "summary": lines}))
+        except (KeyError, TypeError) as e:
+            raise LibraryError(f"frames: entry {n} isn't complete: {e}") from e
+    return found
 
 
 def numbers(text: str) -> set[str]:

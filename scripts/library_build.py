@@ -6,6 +6,9 @@ tagline, Summary, Skills order and Why. Bullets, job titles and dates come from
 files and are never written or edited here. The old path in orchestrator.py
 stays the default until this one wins a blind test.
 
+No model is needed to finish: what the models leave out is filled from approved
+text (approved_frame.py), and the resume is marked basic and says why.
+
 Reuses the engine's keyword, research, rendering and checking steps, so both
 paths are held to the same rules.
 """
@@ -16,6 +19,7 @@ import os
 import re
 from typing import Any
 
+import approved_frame
 import cited_text
 import cli_art
 import company_facts
@@ -30,7 +34,13 @@ import story_picker
 import theme
 import validate_resume
 import yaml
-from gemini_client import FULL_SIZE_MODELS, GeminiClient, generate_first_free
+from gemini_client import (
+    FULL_SIZE_MODELS,
+    GeminiClient,
+    SustainedFailureError,
+    generate_first_free,
+    without_ai,
+)
 from render_html import render_html
 
 BACKUP_WRITER = "gemini-3.5-flash-lite"  # when no full-size model is free
@@ -44,9 +54,19 @@ _PDF_SCRIPT = os.path.join(orc.SCRIPT_DIR, "generate-pdf.mjs")
 
 
 def build(
-    engine, jd_path: str, output_filename: str | None = None, job_key=None
+    engine,
+    jd_path: str,
+    output_filename: str | None = None,
+    job_key=None,
+    ai: bool = True,
 ) -> dict | None:
-    """Returns the finished resume data, or {} when it was kept as a draft."""
+    """Returns the finished resume data, or {} when it was kept as a draft.
+    ai=False builds from approved text alone and asks no model anything."""
+    with without_ai(not ai):
+        return _build(engine, jd_path, output_filename, job_key, ai)
+
+
+def _build(engine, jd_path, output_filename, job_key, ai) -> dict | None:
     job_key = job_key or jd_manager.compute_job_key(jd_path)
     jd_text = jd_manager.read_jd_text(jd_path)
     job = orc._parse_jd_data(jd_text) or {}
@@ -57,16 +77,11 @@ def build(
 
     _step("Reading the job")
     checkpoint: dict = {}
-    keywords = engine._extract_jd_keywords_step(
-        checkpoint=checkpoint,
-        interactive=False,
-        jd_text=jd_text,
-        job_key=job_key,
-        jd_path=jd_path,
-    )
+    gaps: list[str] = []  # what no model did, in words for the candidate
+    keywords = _keywords(engine, checkpoint, job, jd_text, job_key, jd_path, ai)
     if keywords is orc._ABORT_BUILD:
         return None
-    facts = _company_facts(job, job["description"])
+    facts = _company_facts(job, job["description"]) if ai else []
 
     _step("Choosing approved lines")
     stories = story_library.load()
@@ -79,7 +94,12 @@ def build(
     p_yaml, edu_props, edu_required = inputs[0], inputs[2], inputs[3]
     style_rules = inputs[8]
     roles = story_picker.roles_for(job, p_yaml)
-    story_picker.choose(story_picker.rank(job, roles, stories), roles, stories)
+    try:
+        ranked = story_picker.rank(job, roles, stories)
+    except (story_picker.PickError, SustainedFailureError, ValueError):
+        ranked = approved_frame.rank_lines(job, roles, stories)
+        gaps.append("Your bullets were picked by matching words with the posting.")
+    story_picker.choose(ranked, roles, stories)
 
     extra_skills = set(story_library.load_skills())
 
@@ -110,30 +130,8 @@ def build(
     about = {a.id for a in story_library.load_about()}
     readers = cited_text.READERS
     ask = contents
-    for attempt in range(WRITE_TRIES):
-        options: dict[str, Any] = {
-            "response_schema": schema,
-            "temperature": 0.3 * attempt,
-        }
-        text = generate_first_free(FULL_SIZE_MODELS, system, ask, **options)
-        if not text:
-            text, _usage = GeminiClient.generate(BACKUP_WRITER, system, ask, **options)
-        written = GeminiClient.parse_json(text)
-        if not written.get("SUMMARY"):
-            continue
-        said, wrong, read_by = _fact_check(
-            written,
-            sources,
-            spans,
-            always,
-            failed,
-            kept,
-            str(job.get("job_title") or ""),
-        )
-        readers = min(readers, read_by)
-        kept = _merge(kept, said, wrong, bullets, about)
-        # A sentence that failed is left out, so a draft is only ever short,
-        # never false.
+
+    def dress(written: dict, kept: Slots) -> dict:
         flat = {
             part: [s for _, slot in sorted(kept[part].items()) for s in slot]
             for part in PARTS
@@ -141,6 +139,38 @@ def build(
         draft = _assemble(written, flat, roles, titles, job)
         draft = _drop_unverified(_tidy_skills(draft), check(draft))
         draft = _fill_skills(engine, draft, keywords, style_rules)
+        # The step above can add a posting's phrase that the rules forbid.
+        return _drop_unverified(draft, check(draft))
+
+    written: dict = {}
+    for attempt in range(WRITE_TRIES):
+        options: dict[str, Any] = {
+            "response_schema": schema,
+            "temperature": 0.3 * attempt,
+        }
+        answer = _write(system, ask, options)
+        if answer is None:
+            break  # no writer is free, and each more try can take minutes
+        if not answer.get("SUMMARY"):
+            continue
+        try:
+            said, wrong, read_by = _fact_check(
+                answer,
+                sources,
+                spans,
+                always,
+                failed,
+                kept,
+                str(job.get("job_title") or ""),
+            )
+        except (cited_text.JudgeError, SustainedFailureError):
+            break  # unchecked sentences are never used
+        written = answer
+        readers = min(readers, read_by)
+        kept = _merge(kept, said, wrong, bullets, about)
+        # A sentence that failed is left out, so a draft is only ever short,
+        # never false.
+        draft = dress(written, kept)
         found = [
             f"{part}, sentence {slot + 1}: {problem}"
             for (part, slot), problems in wrong.items()
@@ -162,8 +192,33 @@ def build(
             "words nothing backs, or name the id that does back them."
             "\n\n=== FIX THESE ===\n- " + "\n- ".join(found)
         )
+
+    def blocks(draft: dict) -> list[str]:
+        return orc.blocking_violations(check(draft)) + _too_short(draft["_said"])
+
+    level, ready = "full", bool(data) and not blocks(data)
+    if not ready or 0 not in kept["SUMMARY"]:
+        for draft, lean, gap in _from_approved(
+            job,
+            bool(engine._clerical_swap),
+            written,
+            kept,
+            sources,
+            spans,
+            bullets,
+            style_rules.get("tagline", {}).get("max_chars", 56),
+        ):
+            if ready and lean == "basic":
+                break  # what the writer finished is better than this
+            filled = dress(*draft)
+            if not blocks(filled):
+                data, level = filled, lean
+                gaps.append(gap)
+                break
     if not data:
-        cli_art.print_literal("  The model returned no usable text.")
+        cli_art.print_literal(
+            "  No model answered, and your approved text couldn't fill the gap."
+        )
         return {}
     if readers < cited_text.READERS:
         cli_art.print_literal(
@@ -177,6 +232,8 @@ def build(
         "job_key": job_key,
         "built_at": datetime.datetime.now().isoformat(timespec="seconds"),
         "built_from": "library",
+        "level": level,
+        "gaps": gaps,
         # Where each sentence came from, for whoever approves the resume.
         "said": data.pop("_said"),
         "fact_check_readers": readers,
@@ -206,7 +263,7 @@ def build(
     blocking = (
         orc.blocking_violations(check(data))
         + strays(data, stories, titles)
-        + _too_short(data)
+        + _too_short(data["_build_meta"]["said"])
     )
     if blocking:
         engine._report_blocked_draft(blocking, checkpoint, job_key, drafts["pdf"])
@@ -219,10 +276,114 @@ def build(
         f"  {theme.colorize_icon('success')} Pipeline complete! PDF → {final['pdf']}",
         soft_wrap=True,
     )
+    if level == "basic":
+        cli_art.console.print(
+            f"  {theme.colorize_icon('warning')} This is a basic version: true and "
+            "complete, but less tailored to this job.",
+            soft_wrap=True,
+        )
+        cli_art.print_literal(
+            "    For a job you really want, build it again when the free models "
+            "have room. The new one replaces this one."
+        )
+    for gap in gaps:
+        cli_art.print_literal(f"    {gap}")
     jd_manager.delete_checkpoint(job_key)
     data["_output_paths"], data["_page_count"] = final, pages
     os.environ["RESUME_BUILDER_LAST_PDF"] = final["pdf"]
     return data
+
+
+def _keywords(engine, checkpoint, job, jd_text, job_key, jd_path, ai):
+    """The posting's keywords, from a model or a saved answer; otherwise the
+    verified skills it names. A file that names none isn't a job posting."""
+    if ai or jd_manager.read_extracted_keywords(jd_path):
+        try:
+            found = engine._extract_jd_keywords_step(
+                checkpoint=checkpoint,
+                interactive=False,
+                jd_text=jd_text,
+                job_key=job_key,
+                jd_path=jd_path,
+            )
+        except SustainedFailureError:
+            found = orc._ABORT_BUILD
+        if found is not orc._ABORT_BUILD:
+            return found
+    named = approved_frame.keywords(job, _verified())
+    if not named["hard_skills"]:
+        return orc._ABORT_BUILD
+    cli_art.print_literal(
+        f"  Using the {len(named['hard_skills'])} of your skills this posting names."
+    )
+    return named
+
+
+def _write(system: str, ask: str, options: dict) -> dict | None:
+    """One draft from the best writer that is free, {} when it can't be read,
+    or None when no writer answered."""
+    text = generate_first_free(FULL_SIZE_MODELS, system, ask, **options)
+    try:
+        if not text:
+            text, _usage = GeminiClient.generate(BACKUP_WRITER, system, ask, **options)
+        return GeminiClient.parse_json(text) if text else None
+    except SustainedFailureError:
+        return None
+    except ValueError:
+        return {}
+
+
+def _from_approved(job, office, written, kept, sources, spans, bullets, tagline_limit):
+    """((writer's answer, sentences), level, what to tell the candidate) for
+    drafts that lean more and more on approved text. "filled" is the writer's
+    draft with approved sentences in its gaps; "basic" has no new writing."""
+    frames = story_library.load_frames()
+    if not frames:
+        return
+    frames = approved_frame.nearest(job, frames, office)
+    title = approved_frame.own_title(job)
+
+    def fits(why: list[cited_text.Sentence]):
+        why_text = " ".join(s.text for s in why)
+
+        def check(s: cited_text.Sentence) -> bool:
+            return not (
+                cited_text.code_problem(s, sources, spans)
+                or _repeats("SUMMARY", s, bullets)
+                or validate_resume._check_cross_section_redundancy(
+                    {"SUMMARY_TEXT": s.text, "WHY_TEXT": why_text}
+                )
+            )
+
+        return check
+
+    if written:
+        why = [s for part in PARTS[1:] for slot in kept[part].values() for s in slot]
+        have = sum(map(len, kept["SUMMARY"].values()))
+        summary = approved_frame.summary(
+            kept["SUMMARY"], frames, MIN_SUMMARY, fits(why), title
+        )
+        if added := sum(map(len, summary.values())) - have:
+            yield (written, {**kept, "SUMMARY": summary}), "filled", (
+                f"Approved before, not new: {added} of the Summary's sentences."
+            )
+    summary = approved_frame.summary({}, frames, MIN_SUMMARY, fits([]), title)
+    yield (
+        approved_frame.written(job, frames[0], tagline_limit),
+        {**{part: {} for part in PARTS}, "SUMMARY": summary},
+    ), "basic", (
+        "The tagline, Summary and Skills come from resumes you approved before, "
+        "and there is no Why section."
+    )
+
+
+def frame_problems(stories: list[story_library.Story]) -> list[str]:
+    """What should stop an approved Summary sentence from being used."""
+    sources = {s.id: _story_text(s) for s in [*stories, *story_library.load_about()]}
+    meta = profile_paths.fixed_content_module().COMPANY_META
+    spans = {name: years_at(m.get("period", "")) for name, m in meta.items()}
+    spans = {name: n for name, n in spans.items() if n}
+    return approved_frame.problems(story_library.load_frames(), sources, spans)
 
 
 def _step(title: str) -> None:
@@ -559,8 +720,8 @@ def _why_html(paragraphs: list[list[str]]) -> str:
     return "".join(f"<p>{' '.join(p)}</p>" for p in paragraphs)
 
 
-def _too_short(data: dict) -> list[str]:
-    n = sum(s["part"] == "SUMMARY" for s in data["_build_meta"]["said"])
+def _too_short(said: list[dict]) -> list[str]:
+    n = sum(s["part"] == "SUMMARY" for s in said)
     if n >= MIN_SUMMARY:
         return []
     return [f"Only {n} Summary sentence(s) passed the fact check"]
@@ -607,8 +768,11 @@ def _tidy_skills(data: dict) -> dict:
 
 
 def _drop_unverified(data: dict, violations: list[str]) -> dict:
-    """Takes out every skill the validator can't find in the verified list."""
+    """Takes out every skill the validator can't find in the verified list, or
+    says isn't one to claim."""
     bad = {m[1] for v in violations if (m := _UNVERIFIED_RE.search(v))}
+    for dropped in validate_resume.skills_items_to_drop(data["SKILLS"]):
+        bad |= set(dropped)
     if not bad:
         return data
     rows = []

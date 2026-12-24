@@ -69,8 +69,12 @@ Tailors a resume per job description using Gemini/Gemma, then renders it to PDF.
   sources; code and two models check it against only those
   (`scripts/cited_text.py`), and one that fails is left out. Company facts are
   quotes code has found on the company's pages (`scripts/company_facts.py`).
-  The best free writers allow 20 calls a day each
-  (`gemini_client.FULL_SIZE_MODELS`). Opt-in until it wins a blind test, then the
+  The best free writers allow 20 calls a day each per key
+  (`gemini_client.FULL_SIZE_MODELS`). No paid plan, second key or working model
+  may ever be required: approved text (`frames:` in the library,
+  `scripts/approved_frame.py`) fills what the models leave, and `--no-ai` asks
+  none. `_build_meta.level` is `full`, `filled` or `basic` (no new writing).
+  Opt-in until it wins a blind test, then the
   bullet-bank path goes. `resume bench run <label> --library` benchmarks it.
 - `resume doctor` — environment/dependency/config health check + test
   suite, plain-English summary with a suggested fix per problem.

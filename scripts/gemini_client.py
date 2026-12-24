@@ -15,6 +15,7 @@ import re
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from typing import Any, cast
 
 import cli_art
@@ -750,11 +751,27 @@ def _evict_cache_entry(cache_name: str) -> None:
         GeminiClient._cache_map.pop(cls_key, None)
 
 
+_AI_OFF = [False]
+
+
+@contextmanager
+def without_ai(off: bool = True):
+    """While on, every call here answers "nothing" at once, without a request.
+    For a build that must work with no key, no quota or no connection."""
+    before, _AI_OFF[0] = _AI_OFF[0], off or _AI_OFF[0]
+    try:
+        yield
+    finally:
+        _AI_OFF[0] = before
+
+
 def generate_first_free(
     models, system_instruction: str, contents: str, **options
 ) -> str | None:
     """The first answer from `models`, in order, or None. One that fails is
     benched, so the next call in this run doesn't wait on it again."""
+    if _AI_OFF[0]:
+        return None
     for model in models:
         if is_benched(model):
             continue
@@ -1138,6 +1155,8 @@ class GeminiClient(metaclass=_GeminiClientMeta):
         # viable at all -- pdfminer/pypdf extract nothing from a
         # screenshot-only PDF (confirmed empirically: 2 characters from a
         # real Tesla careers page screencapture).
+        if _AI_OFF[0]:
+            return None, {}
         url = f"{BASE_URL}/{model}:generateContent"
 
         valid_tiers = {"standard", "priority", "flex"}
@@ -1357,6 +1376,8 @@ class GeminiClient(metaclass=_GeminiClientMeta):
         functions, and validate_coverletter.py's semantic grounding checks.
         Native output dimension: 768 (both models).
         """
+        if _AI_OFF[0]:
+            return None
         keys = api_keys()
         if not keys:
             return None

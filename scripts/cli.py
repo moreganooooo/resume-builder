@@ -181,14 +181,22 @@ def bootstrap_cmd():
     is_flag=True,
     help="Build only from your approved lines (new; still being tested).",
 )
-def tailor(jd_file, master, output, library):
+@click.option(
+    "--no-ai",
+    is_flag=True,
+    help="With --library: use approved text alone. Free, quick, less tailored.",
+)
+def tailor(jd_file, master, output, library, no_ai):
     """Tailor + render a resume for a single JD file."""
+    if no_ai and not library:
+        raise click.UsageError("--no-ai only works together with --library.")
     cli_art.display_banner(f"Tailoring: {jd_file}")
     completed, failed = orchestrator.run_pipeline(
         jd_path=jd_file,
         master_resume_path=master,
         output_filename=output,
         library=library,
+        ai=not no_ai,
     )
     if failed and not completed:
         raise SystemExit(1)
@@ -827,12 +835,15 @@ def bench_group():
     "--jd", "only", multiple=True, help="Only this benchmark JD id (repeatable)"
 )
 @click.option("--library", is_flag=True, help="Build from the approved story library.")
-def bench_run_cmd(label, runs, only, library):
+@click.option("--no-ai", is_flag=True, help="With --library: approved text alone.")
+def bench_run_cmd(label, runs, only, library, no_ai):
     """Builds every benchmark JD RUNS times into runs/LABEL/, then scores
     them. Re-running the same LABEL resumes, skipping finished runs."""
     import benchmark
 
-    benchmark.run(label, runs=runs, only=list(only) or None, library=library)
+    benchmark.run(
+        label, runs=runs, only=list(only) or None, library=library, ai=not no_ai
+    )
     _print_bench_summary(benchmark, label)
 
 
@@ -1355,6 +1366,7 @@ def library_cmd(check, held):
     resume library --held   lines waiting for your OK, and why
     resume library --check  run this after editing the file
     """
+    import library_build
     import story_library
 
     say = functools.partial(cli_art.console.print, soft_wrap=True, markup=False)
@@ -1363,10 +1375,13 @@ def library_cmd(check, held):
         if check:
             story_library.save_measured(story_library.measure(stories))
         found = story_library.problems(stories, measured=story_library.load_measured())
+        found += library_build.frame_problems(stories)
+        frames = story_library.load_frames()
     except (story_library.LibraryError, subprocess.CalledProcessError) as e:
         cli_art.display_error(str(e))
         sys.exit(1)
     waiting = [(s, ln) for s in stories for ln in s.lines if ln.hold]
+    waiting += [(f, ln) for f in frames for ln in f.summary if ln.hold]
     if held:
         for story, line in waiting:
             say(f"{story.id}: {line.text}\n    {line.hold}\n")

@@ -11930,12 +11930,17 @@ def _record_build_outcome(
 
 
 def run_pipeline(
-    jd_path=None, master_resume_path=None, output_filename=None, library=False
+    jd_path=None,
+    master_resume_path=None,
+    output_filename=None,
+    library=False,
+    ai=True,
 ):
     """Runs the tailor+render pipeline.
 
     library=True builds from the approved story library (library_build.py)
-    instead of mining and rewriting the old bullet bank.
+    instead of mining and rewriting the old bullet bank; with ai=False it uses
+    approved text alone and asks no model anything.
 
     jd_path=None means batch mode (every pending JD in jds/). Returns
     (completed_count, failed_count) rather than exiting, so callers other
@@ -12006,6 +12011,7 @@ def run_pipeline(
                     path,
                     output_filename=output_filename if jd_path else None,
                     job_key=job_key,
+                    ai=ai,
                 )
             else:
                 result = engine.build_tailored_resume(

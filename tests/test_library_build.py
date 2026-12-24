@@ -14,7 +14,7 @@ sys.path.insert(
 
 import library_build as lb  # noqa: E402
 import story_picker  # noqa: E402
-from story_library import Line, Story  # noqa: E402
+from story_library import Frame, FrameLine, Line, Story  # noqa: E402
 
 TITLES = {"Acme": ["Writer", "Editor + Writer"]}
 
@@ -77,6 +77,12 @@ class TextTest(unittest.TestCase):
             for s in ("Magic", "Spells")
         ]
         self.assertEqual(lb._drop_unverified(data, bad)["SKILLS"], ["**Tools:** Word"])
+
+    def test_a_phrase_that_is_not_a_skill_to_claim_goes_too(self):
+        data = {"SKILLS": ["**CRM:** Reports, CRM Administration, Data Hygiene"]}
+        self.assertEqual(
+            lb._drop_unverified(data, [])["SKILLS"], ["**CRM:** Reports, Data Hygiene"]
+        )
 
     def test_skills_are_tidied_without_asking_the_model(self):
         long = ", ".join(f"Skill Number {n}" for n in range(12))
@@ -220,8 +226,67 @@ class FactCheckTest(unittest.TestCase):
 
     def test_a_short_summary_blocks_the_resume(self):
         said = [{"part": "SUMMARY"}] * 2
-        self.assertEqual(len(lb._too_short({"_build_meta": {"said": said}})), 1)
-        self.assertEqual(lb._too_short({"_build_meta": {"said": said * 2}}), [])
+        self.assertEqual(len(lb._too_short(said)), 1)
+        self.assertEqual(lb._too_short(said * 2), [])
+
+
+class ApprovedTextTest(unittest.TestCase):
+    """What a build falls back on when the models leave a gap."""
+
+    def drafts(self, written, kept):
+        frame = Frame(
+            "tea",
+            "TEA WRITER | LABELS",
+            [
+                FrameLine("I love labels.", ["a"], opens=True),
+                FrameLine("I sold 40 kilos.", ["b"]),  # repeats a bullet
+                FrameLine("I steep before I speak.", ["c"]),
+                FrameLine("I nap at noon.", ["d"]),
+            ],
+            ["**Tea:** Labels"],
+        )
+        bullets = [{"company": "Tea Co", "achievements": ["Sold 40 kilos of tea"]}]
+        sources = {"a": "", "b": "Sold 40 kilos.", "c": "", "d": "", "x": ""}
+        job = {"job_title": "Label Writer", "description": "labels"}
+        with mock.patch.object(lb.story_library, "load_frames", return_value=[frame]):
+            return list(
+                lb._from_approved(job, False, written, kept, sources, {}, bullets, 56)
+            )
+
+    def said(self, draft):
+        return [s.text for _, x in sorted(draft[1]["SUMMARY"].items()) for s in x]
+
+    def test_a_short_draft_is_topped_up_before_it_is_replaced(self):
+        kept = {part: {} for part in lb.PARTS}
+        kept["SUMMARY"][0] = [lb.cited_text.Sentence("I write.", ["x"])]
+        kept["WHY_FIRST"][0] = [lb.cited_text.Sentence("Tea is good.", ["x"])]
+        written = {"TAGLINE": "MINE"}
+        (first, level, gap), (second, last, _) = self.drafts(written, kept)
+        self.assertEqual((level, last), ("filled", "basic"))
+        self.assertIs(first[0], written)
+        self.assertEqual(
+            self.said(first), ["I write.", "I steep before I speak.", "I nap at noon."]
+        )
+        self.assertIn("2 of the Summary", gap)
+        self.assertEqual(first[1]["WHY_FIRST"], kept["WHY_FIRST"])
+        self.assertEqual(second[1]["WHY_FIRST"], {})
+
+    def test_with_no_draft_at_all_the_resume_is_approved_text(self):
+        ((draft, _, _),) = self.drafts({}, {part: {} for part in lb.PARTS})
+        self.assertEqual(draft[0]["TAGLINE"], "LABEL WRITER | LABELS")
+        self.assertEqual(
+            self.said(draft),
+            ["I love labels.", "I steep before I speak.", "I nap at noon."],
+        )
+
+    def test_a_writer_that_never_answers_is_not_an_error(self):
+        with mock.patch.object(lb, "generate_first_free", return_value=None):
+            for answer in (
+                {"return_value": (None, {})},
+                {"side_effect": lb.SustainedFailureError("quota")},
+            ):
+                with mock.patch.object(lb.GeminiClient, "generate", **answer):
+                    self.assertIsNone(lb._write("s", "ask", {}))
 
 
 class FitTest(unittest.TestCase):
