@@ -358,7 +358,7 @@ class TestFixedPeriod(unittest.TestCase):
         return job["period"]
 
     def test_profile_dates_replace_what_the_model_typed(self):
-        both = "08/2025 – 08/2025 and 11/2026 – 12/2026"
+        both = "08/2025 and 11/2026 – 12/2026"
         self.assertEqual(self._period({"period": both}, "08/2015 – 08/2015"), both)
 
     def test_a_company_without_fixed_dates_keeps_the_models(self):
