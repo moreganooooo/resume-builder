@@ -846,11 +846,14 @@ class GenerateFirstFreeTest(unittest.TestCase):
         def generate(model, *_args, **_options):
             tried.append(model)
             if replies.get(model) == "quota":
-                raise SustainedFailureError("quota")
+                raise gemini_client.SustainedFailureError("quota")
             return replies.get(model), {}
 
         ticks = patch.object(gemini_client.time, "monotonic", side_effect=clock)
-        with patch.object(GeminiClient, "generate", side_effect=generate):
+        # Through the module: another test file may have reloaded it, and the
+        # name imported above would then be the old class.
+        client = gemini_client.GeminiClient
+        with patch.object(client, "generate", side_effect=generate):
             if clock is None:
                 return gemini_client.generate_first_free(("a", "b"), "s", "c"), tried
             with ticks:

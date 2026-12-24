@@ -9,7 +9,7 @@ google-generativeai
 google-genai
 click
 rich
-linkedin-jobs-scraper
+linkedin-jobs-scraper>=6.0.3,<9  # 10 dropped RelevanceFilters, which scan_linkedin needs
 selenium
 beautifulsoup4
 soupsieve>=4.0
