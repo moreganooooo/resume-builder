@@ -37,6 +37,7 @@ import claims_ledger
 import cli_art
 import jd_manager
 import profile_paths
+import story_library
 import yaml
 
 _NUMBER_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
@@ -326,11 +327,13 @@ def rendered_widows(
     """(bullet, its last printed line) for every bullet whose wrapped last
     line has fewer than min_words words, measured in the rendered PDF
     rather than estimated from a character count."""
-    printed = _pdf_lines(pdf_path)
+    # Compared as plain text: the PDF has straight quotes and short dashes, so
+    # a bullet with curly quotes used to match nothing and was never checked.
+    printed = [story_library.plain(line) for line in _pdf_lines(pdf_path)]
     widows = []
     for job in resume_data.get("EXPERIENCE") or []:
         for bullet in job.get("achievements") or []:
-            text = " ".join(html.unescape(re.sub(r"<[^>]+>", "", bullet)).split())
+            text = story_library.plain(html.unescape(re.sub(r"<[^>]+>", "", bullet)))
             for i, line in enumerate(printed):
                 if len(line) < 20 or not text.startswith(line[:40]):
                     continue

@@ -2,7 +2,9 @@
 pipeline (scripts/orchestrator.py). No pipeline internals live here; every
 command just calls orchestrator.run_pipeline()."""
 
+import functools
 import os
+import subprocess
 import sys
 
 import click
@@ -1333,6 +1335,44 @@ def history_cmd(file, version, note):
             soft_wrap=True,
             markup=False,
         )
+
+
+@cli.command(name="library")
+@click.option("--check", is_flag=True, help="Re-measure every line and list problems.")
+@click.option("--held", is_flag=True, help="List the lines waiting for your OK.")
+def library_cmd(check, held):
+    """Your approved resume lines, grouped by the story each one tells.
+
+    \b
+    resume library          how many stories and lines each role has
+    resume library --held   lines waiting for your OK, and why
+    resume library --check  run this after editing the file
+    """
+    import story_library
+
+    say = functools.partial(cli_art.console.print, soft_wrap=True, markup=False)
+    try:
+        stories = story_library.load()
+        if check:
+            story_library.save_measured(story_library.measure(stories))
+        found = story_library.problems(stories, measured=story_library.load_measured())
+    except (story_library.LibraryError, subprocess.CalledProcessError) as e:
+        cli_art.display_error(str(e))
+        sys.exit(1)
+    waiting = [(s, ln) for s in stories for ln in s.lines if ln.hold]
+    if held:
+        for story, line in waiting:
+            say(f"{story.id}: {line.text}\n    {line.hold}\n")
+    elif not check:
+        for employer in dict.fromkeys(s.employer for s in stories):
+            own = [s for s in stories if s.employer == employer]
+            lines = sum(len(s.usable()) for s in own)
+            say(f"{employer:<28} {len(own):>3} stories {lines:>4} lines")
+    say(f"{len(waiting)} line(s) on hold, {len(found)} problem(s).")
+    for problem in found:
+        say(f"  {problem}")
+    if found:
+        sys.exit(1)
 
 
 @cli.command(name="sent")

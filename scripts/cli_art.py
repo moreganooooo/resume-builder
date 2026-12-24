@@ -1456,6 +1456,10 @@ HELP_SECTIONS = [
                 "check Syncthing folders, ignore rules, and database state",
             ),
             (
+                "resume library",
+                "your approved resume lines; --held shows the ones waiting for your OK",
+            ),
+            (
                 "resume history",
                 "list saved versions of your profile data (add a file name for one file)",
             ),

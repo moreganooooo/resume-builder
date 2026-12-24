@@ -57,6 +57,11 @@ Tailors a resume per job description using Gemini/Gemma, then renders it to PDF.
   (`--restore <version>`, `--save "note"`). Local git histories in
   `~/.resume-builder/history/`, outside the repo and Syncthing; a version is
   saved before every pipeline run (`scripts/kb_history.py`).
+- `resume library` — the approved resume lines, grouped by the true story each
+  one tells (`knowledge_base/story_library.yml`, `scripts/story_library.py`).
+  `--held` lists lines waiting for the candidate's OK; run `--check` after
+  editing the file. Never add a line without a hold unless the candidate has
+  approved its wording. Builds don't read it yet.
 - `resume doctor` — environment/dependency/config health check + test
   suite, plain-English summary with a suggested fix per problem.
 - `resume activate` — cd into the project and activate `.venv/` in the
