@@ -14,8 +14,11 @@ import datetime
 import json
 import os
 import re
+from typing import Any
 
+import cited_text
 import cli_art
+import company_facts
 import jd_manager
 import normalize_resume
 import orchestrator as orc
@@ -26,25 +29,17 @@ import story_library
 import story_picker
 import theme
 import validate_resume
-from gemini_client import GeminiClient
+import yaml
+from gemini_client import FULL_SIZE_MODELS, GeminiClient, generate_first_free
 from render_html import render_html
 
+BACKUP_WRITER = "gemini-3.5-flash-lite"  # when no full-size model is free
 WRITE_TRIES = 3
-TEXT_FIELDS = ("TAGLINE", "SUMMARY_TEXT", "SKILLS", "WHY_TEXT")
+# The parts written sentence by sentence, each with the sources it rests on.
+PARTS = ("SUMMARY", "WHY_FIRST", "WHY_SECOND")
+MIN_SUMMARY = 3  # sentences; a shorter one is kept as a draft
+EXAMPLES = 4
 _UNVERIFIED_RE = re.compile(r"Hallucinated skill or tool detected: '([^']+)'")
-_NUMBER_WORDS = {
-    w: n
-    for n, w in enumerate(
-        "one two three four five six seven eight nine ten eleven twelve thirteen "
-        "fourteen fifteen sixteen seventeen eighteen nineteen twenty".split(),
-        1,
-    )
-}
-_YEARS_RE = re.compile(
-    rf"\b(\d+|{'|'.join(_NUMBER_WORDS)}|several|many|decades?)(\+)?[ -]?"
-    r"(?:plus )?(?:years?|of experience)\b",
-    re.I,
-)
 _PDF_SCRIPT = os.path.join(orc.SCRIPT_DIR, "generate-pdf.mjs")
 
 
@@ -71,7 +66,7 @@ def build(
     )
     if keywords is orc._ABORT_BUILD:
         return None
-    research = _research(engine, jd_path, jd_text, job)
+    facts = _company_facts(job, job["description"])
 
     _step("Choosing approved lines")
     stories = story_library.load()
@@ -86,54 +81,73 @@ def build(
     roles = story_picker.roles_for(job, p_yaml)
     story_picker.choose(story_picker.rank(job, roles, stories), roles, stories)
 
+    extra_skills = set(story_library.load_skills())
+
     def check(data: dict) -> list[str]:
-        return validate_resume.validate(
+        found = validate_resume.validate(
             data,
             style_rules,
             orc._required_role_roster(p_yaml),
             orc._required_role_bullet_minimums(p_yaml),
             role_bullet_maximums=orc._required_role_bullet_maximums(p_yaml),
         )
+        return [
+            v
+            for v in found
+            if not ((m := _UNVERIFIED_RE.search(v)) and m[1] in extra_skills)
+        ]
 
     _step("Writing the tagline, Summary, Skills and Why")
     titles, spans = story_library.load_titles(), _spans(roles)
-    system, contents = _prompt(engine, job, keywords, research, roles, stories, titles)
+    sources, always = _sources(roles, stories, facts), _always(roles, job)
+    system, contents = _prompt(engine, job, keywords, sources, roles, titles)
     schema = _schema(edu_props, edu_required, titles, roles)
     data: dict = {}
     issues: list[str] = []  # what is still wrong with `data`, the best draft
+    failed: dict[str, str] = {}  # sentences already caught, so none slips by later
+    readers = cited_text.READERS
+    ask = contents
     for attempt in range(WRITE_TRIES):
-        ask = contents
-        if data:
-            draft = {k: data.get(k) for k in TEXT_FIELDS}
-            ask += (
-                f"\n\n=== YOUR LAST DRAFT ===\n{json.dumps(draft, ensure_ascii=False)}"
-                "\n\n=== FIX THESE, KEEP THE REST ===\n- " + "\n- ".join(issues)
-            )
-        text, _usage = GeminiClient.generate(
-            orc.BUILDER_MODEL,
-            system,
-            ask,
-            response_schema=schema,
-            temperature=0.3 * attempt,
-        )
+        options: dict[str, Any] = {
+            "response_schema": schema,
+            "temperature": 0.3 * attempt,
+        }
+        text = generate_first_free(FULL_SIZE_MODELS, system, ask, **options)
+        if not text:
+            text, _usage = GeminiClient.generate(BACKUP_WRITER, system, ask, **options)
         written = GeminiClient.parse_json(text)
-        if not written.get("SUMMARY_TEXT"):
+        if not written.get("SUMMARY"):
             continue
-        draft = _assemble(written, roles, titles, job, bool(research))
-        draft = _drop_unverified(draft, check(draft))
+        said, wrong, read_by = _fact_check(written, sources, spans, always, failed)
+        readers = min(readers, read_by)
+        # A sentence that failed is left out, so a draft is only ever short,
+        # never false.
+        draft = _assemble(written, said, roles, titles, job)
+        draft = _drop_unverified(_tidy_skills(draft), check(draft))
         draft = _fill_skills(engine, draft, keywords, style_rules)
-        found = year_problems(draft, spans) + _text_issues(check(draft), roles)
-        # A blocking problem outweighs any number of small ones.
-        if not data or _weight(found) < _weight(issues):
+        found = wrong + _text_issues(check(draft), roles)
+        if not data or _weight(draft, found) < _weight(data, issues):
             data, issues = draft, found
-        if not issues:
+        if not found:
             break
         cli_art.print_literal(f"  Draft {attempt + 1}: {len(found)} thing(s) to fix.")
         for issue in found:
             cli_art.detail(f"    - {issue}")
+        last = {k: written.get(k) for k in ("TAGLINE", *PARTS, "SKILLS")}
+        ask = (
+            f"{contents}\n\n=== YOUR LAST DRAFT ===\n"
+            + json.dumps(last, ensure_ascii=False)
+            + "\n\n=== FIX THESE, KEEP THE REST ===\n- "
+            + "\n- ".join(found)
+        )
     if not data:
         cli_art.print_literal("  The model returned no usable text.")
         return {}
+    if readers < cited_text.READERS:
+        cli_art.print_literal(
+            "  Only one of two fact checkers was free, so read the Summary and Why "
+            "closely before sending."
+        )
 
     _step("Laying out the page")
     data["_build_meta"] = {
@@ -141,6 +155,10 @@ def build(
         "job_key": job_key,
         "built_at": datetime.datetime.now().isoformat(timespec="seconds"),
         "built_from": "library",
+        # Where each sentence came from, for whoever approves the resume.
+        "said": data.pop("_said"),
+        "fact_check_readers": readers,
+        "company_facts": [{"quote": f.quote, "url": f.url} for f in facts],
     }
     output_filename = (
         output_filename or f"{orc._build_output_stem(jd_path)}_Resume.json"
@@ -166,7 +184,7 @@ def build(
     blocking = (
         orc.blocking_violations(check(data))
         + strays(data, stories, titles)
-        + year_problems(data, spans)
+        + _too_short(data)
     )
     if blocking:
         engine._report_blocked_draft(blocking, checkpoint, job_key, drafts["pdf"])
@@ -189,15 +207,12 @@ def _step(title: str) -> None:
     cli_art.console.rule(title, style="dim", align="left")
 
 
-def _research(engine, jd_path, jd_text, job) -> dict | None:
-    if orc._is_staffing_company(str(job.get("company_name") or "")):
-        return None
-    research = jd_manager.read_research(jd_path)
-    if not research:
-        research = engine.research_company(job, jd_text)
-        if research:
-            jd_manager.save_research(jd_path, research)
-    return research
+def _company_facts(job, jd_text) -> list[company_facts.Fact]:
+    company = str(job.get("company_name") or "").strip()
+    if not company or orc._is_staffing_company(company):
+        return []
+    website = str(job.get("company_website") or "")
+    return company_facts.gather(company, website, jd_text)
 
 
 def years_at(period: str) -> int:
@@ -218,62 +233,69 @@ def _years(roles) -> str:
     return "\n".join(rows) or "- none"
 
 
-def year_problems(data: dict, spans: dict[str, int]) -> list[str]:
-    """Year counts that don't sit in a sentence naming the employer they belong
-    to. "I spent 8 years on phones and filing" is false when the eight years
-    were in sales, and no other check would notice."""
-    found = []
-    for field in ("TAGLINE", "SUMMARY_TEXT", "WHY_TEXT"):
-        text = re.sub(r"<[^>]+>", " ", str(data.get(field) or ""))
-        for sentence in re.split(r"(?<=[.!?])\s+", text):
-            for m in _YEARS_RE.finditer(sentence):
-                said = m[1].lower()
-                n = int(said) if said.isdigit() else _NUMBER_WORDS.get(said, 0)
-                if m[2] or not any(
-                    n == span and name.split()[0].lower() in sentence.lower()
-                    for name, span in spans.items()
-                ):
-                    found.append(
-                        f"{field}: '{m[0]}' must be true of an employer named in "
-                        f"the same sentence, or go: {sentence.strip()!r}"
-                    )
-    return found
+def _story_text(s: story_library.Story) -> str:
+    where = f"[{s.employer}] " if s.employer else ""
+    return f"{where}{s.facts}" + (f" LIMIT: {s.limits}" if s.limits else "")
 
 
-def _facts(roles, stories) -> str:
-    """What the text may draw on: every story from the listed roles, with its
-    limits, so the Summary can use one the bullets don't."""
+def _sources(roles, stories, facts) -> dict[str, str]:
+    """{id: text} for everything a sentence may rest on: stories from the jobs
+    this resume lists, things true of the candidate, and the company's quotes."""
     names = {r.name for r in roles}
-    rows = []
-    for s in stories:
-        if s.employer in names:
-            row = f"- [{s.employer}] {s.facts}"
-            rows.append(f"{row} NOTE: {s.limits}" if s.limits else row)
+    out = {s.id: _story_text(s) for s in stories if s.employer in names}
+    out |= {s.id: _story_text(s) for s in story_library.load_about()}
+    out |= {
+        f"web-{n}": f'The company says: "{f.quote}"' for n, f in enumerate(facts, 1)
+    }
+    return out
+
+
+def _always(roles, job) -> str:
+    """What the fact checker may take as read in every sentence."""
+    meta = profile_paths.fixed_content_module().COMPANY_META
+    spans = _spans(roles)
+    rows = [f"- The new job is {job.get('job_title')} at {job.get('company_name')}"]
+    for role in roles:
+        years = f", {spans[role.name]} year(s)" if role.name in spans else ""
+        rows.append(f"- Worked at {role.name} ({meta[role.name]['period']}{years})")
     return "\n".join(rows)
 
 
-def _prompt(engine, job, keywords, research, roles, stories, titles) -> tuple[str, str]:
-    verified = [
-        name
-        for t in (skills_menu._load_verified_tools() or {}).get("tools", [])
-        if (name := (t.get("name") or "").strip())
-    ]
+def _examples(engine, company: str, clerical: bool) -> str:
+    """The candidate's own approved Summaries and Whys, for voice."""
     try:
         with open(
-            os.path.join(engine.kb_dir, "voice-favorites.md"), encoding="utf-8"
+            os.path.join(engine.kb_dir, "frame_examples.yml"), encoding="utf-8"
         ) as f:
-            voice = f.read()
+            rows = yaml.safe_load(f) or []
     except OSError:
-        voice = ""
+        return ""
+    # Never the same employer's: the writer would copy it instead of writing.
+    rows = [r for r in rows if r["company"].lower() != company.lower()]
+    rows.sort(key=lambda r: (r["kind"] == "office") != clerical)
+    return "\n\n".join(
+        f"TAGLINE: {r['tagline']}\nSUMMARY: {r['summary']}\nWHY: {r['why']}"
+        for r in rows[:EXAMPLES]
+    )
+
+
+def _verified() -> list[str]:
+    tools = (skills_menu._load_verified_tools() or {}).get("tools", [])
+    names = [(t.get("name") or "").strip() for t in tools]
+    return story_library.load_skills() + [n for n in names if n]
+
+
+def _prompt(engine, job, keywords, sources, roles, titles) -> tuple[str, str]:
+    verified = _verified()
+    company = str(job.get("company_name") or "")
     ledger = orc.claims_ledger.load()
     system = "\n\n".join(
         part
         for part in (
             engine.load_prompt("library_frame.md"),
             orc.claims_ledger.prompt_block(ledger),
-            f"=== VOICE ===\n{voice}" if voice else "",
+            f"=== EXAMPLES ===\n{_examples(engine, company, engine._clerical_swap)}",
             f"=== YEARS ===\n{_years(roles)}",
-            f"=== FACTS ===\n{_facts(roles, stories)}",
             f"=== VERIFIED SKILLS ===\n{', '.join(verified)}",
         )
         if part
@@ -284,34 +306,44 @@ def _prompt(engine, job, keywords, research, roles, stories, titles) -> tuple[st
         for field, (employer, choices) in _title_fields(titles, roles).items()
     )
     contents = (
-        f"=== JOB DESCRIPTION: {job.get('job_title')} at {job.get('company_name')} ===\n"
+        f"=== JOB DESCRIPTION: {job.get('job_title')} at {company} ===\n"
         f"{job['description']}\n=== END JOB DESCRIPTION ==="
-        + (orc.format_company_research_block(research) if research else "")
         + "\n\n=== JOB'S VERIFIED SKILLS ===\n"
         + "\n".join(orc.verified_jd_skills(keywords, verified))
         + f"\n\n=== JOB TITLE CHOICES ===\n{options or 'none'}"
         + f"\n\n=== FINISHED BULLETS ===\n{bullets}"
+        + "\n\n=== SOURCES ===\n"
+        + "\n".join(f"{i}: {text}" for i, text in sources.items())
     )
     return system, contents
 
 
 def _schema(edu_props, edu_required, titles, roles) -> dict:
     text = {"type": "string"}
+    sentences = {
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": {
+                "sources": {"type": "array", "items": text},
+                "text": text,
+            },
+            "required": ["sources", "text"],
+        },
+    }
     props: dict = {
         "TAGLINE": text,
-        "SUMMARY_TEXT": text,
+        **{name: sentences for name in PARTS},
         "SKILLS": {"type": "array", "items": text},
-        "WHY_TEXT": text,
         **edu_props,
     }
     choices = _title_fields(titles, roles)
     for field, (_employer, options) in choices.items():
         props[field] = {"type": "string", "enum": options}
-    required = ["TAGLINE", "SUMMARY_TEXT", "SKILLS", "WHY_TEXT"]
     return {
         "type": "object",
         "properties": props,
-        "required": required + list(edu_required) + list(choices),
+        "required": ["TAGLINE", *PARTS, "SKILLS", *edu_required, *choices],
     }
 
 
@@ -324,13 +356,49 @@ def _title_fields(titles, roles) -> dict[str, tuple[str, list[str]]]:
     }
 
 
-def _assemble(written, roles, titles, job, with_why: bool) -> dict:
+def _fact_check(
+    written: dict, sources: dict, spans: dict, always: str, failed: dict[str, str]
+) -> tuple[dict[str, list[cited_text.Sentence]], list[str], int]:
+    """({part: sentences that hold up}, what is wrong with the others, how many
+    readers checked them). Adds what it catches to `failed`: a reader can pass
+    today what it caught a minute ago."""
+    rows = [
+        (part, cited_text.Sentence(text, list(s["sources"])))
+        for part in PARTS
+        for s in written.get(part) or []
+        # The writer sometimes puts two sentences in one entry, and the checker
+        # finds less wrong in a longer text.
+        for text in cited_text.split(str(s.get("text") or ""))
+    ]
+    found = [
+        failed.get(s.text) or cited_text.code_problem(s, sources, spans)
+        for _, s in rows
+    ]
+    left = [i for i, problem in enumerate(found) if not problem]
+    verdicts, readers = cited_text.read_twice(
+        [rows[i][1] for i in left], sources, always
+    )
+    for i, verdict in zip(left, verdicts):
+        if verdict:
+            found[i] = f"isn't backed by its sources: {verdict}"
+            failed[rows[i][1].text] = found[i]
+    said: dict[str, list[cited_text.Sentence]] = {part: [] for part in PARTS}
+    wrong = []
+    for (part, sentence), problem in zip(rows, found):
+        if problem:
+            wrong.append(f"{part}: {sentence.text!r} {problem}")
+        else:
+            said[part].append(sentence)
+    return said, wrong, readers
+
+
+def _assemble(written, said, roles, titles, job) -> dict:
     chosen = {}
     for field, (employer, options) in _title_fields(titles, roles).items():
         chosen[employer] = (
             written.get(field) if written.get(field) in options else options[0]
         )
-    data = {k: v for k, v in written.items() if not k.startswith("TITLE_")}
+    data = {k: v for k, v in written.items() if k not in PARTS and k[:6] != "TITLE_"}
     jobs = []
     for entry in story_picker.experience(roles):
         name = entry["company"]
@@ -340,37 +408,85 @@ def _assemble(written, roles, titles, job, with_why: bool) -> dict:
             {**entry, "title": chosen.get(name, titles[name][0]), "career_note": ""}
         )
     data["EXPERIENCE"] = jobs
+    summary = [s.text for s in said["SUMMARY"]]
+    data["SUMMARY_TEXT"] = " ".join(
+        [f"<strong>{summary[0]}</strong>", *summary[1:]] if summary else []
+    )
     company = str(job.get("company_name") or "").strip()
-    if with_why and company and data.get("WHY_TEXT"):
+    data["SECTION_WHY"] = data["WHY_TEXT"] = ""
+    # A Why with no fact about the company in it could be sent to anyone.
+    if company and any(
+        i.startswith("web-")
+        for part in PARTS[1:]
+        for s in said[part]
+        for i in s.sources
+    ):
         data["SECTION_WHY"] = f"Why {company}?"
-    else:
-        data["SECTION_WHY"] = data["WHY_TEXT"] = ""
-    return normalize_resume.normalize(data)
-
-
-def _fill_skills(engine, data, keywords, style_rules) -> dict:
-    """The deterministic Skills steps the old path uses. They only touch
-    SKILLS, and strays() would catch it if one ever touched a bullet."""
-    verified = [
-        (t.get("name") or "").strip()
-        for t in (skills_menu._load_verified_tools() or {}).get("tools", [])
+        data["WHY_TEXT"] = _why_html([[s.text for s in said[p]] for p in PARTS[1:]])
+    data = normalize_resume.normalize(data)
+    data["_said"] = [
+        {"part": part, "text": s.text, "sources": s.sources}
+        for part in PARTS
+        for s in said[part]
     ]
-    try:
-        with open(os.path.join(engine.kb_dir, "cv.md"), encoding="utf-8") as f:
-            cv = f.read()
-    except OSError:
-        cv = ""
-    if cv and verified:
-        data, _ = orc._top_up_verified_skills(data, keywords, style_rules, cv, verified)
-    data, _ = orc._add_jd_phrase_aliases(data, keywords, style_rules)
-    if cv:
-        data, _ = orc._fill_thin_skill_categories(data, style_rules, cv, keywords)
-    data, _ = orc.claims_ledger.drop_banned_skills(data)
-    return dict(data)
+    return data
 
 
-def _weight(issues: list[str]) -> tuple[int, int]:
-    return len(orc.blocking_violations(issues)), len(issues)
+def _why_html(paragraphs: list[list[str]]) -> str:
+    """The first and last sentences are set in italics, as in the gold resumes."""
+    paragraphs = [list(p) for p in paragraphs if p]
+    if not paragraphs or sum(map(len, paragraphs)) < 2:
+        return ""
+    paragraphs[0][0] = f"<em>{paragraphs[0][0]}</em>"
+    paragraphs[-1][-1] = f"<em>{paragraphs[-1][-1]}</em>"
+    return "".join(f"<p>{' '.join(p)}</p>" for p in paragraphs)
+
+
+def _too_short(data: dict) -> list[str]:
+    n = sum(s["part"] == "SUMMARY" for s in data["_build_meta"]["said"])
+    if n >= MIN_SUMMARY:
+        return []
+    return [f"Only {n} Summary sentence(s) passed the fact check"]
+
+
+def _weight(data: dict, issues: list[str]) -> tuple[int, int, int]:
+    """Lower is better: nothing blocking, then enough sentences, then few issues."""
+    blocking = len(
+        orc.blocking_violations(
+            [i for i in issues if i[:7] != "SUMMARY" and i[:4] != "WHY_"]
+        )
+    )
+    kept = len(data["_said"])
+    return blocking, -kept, len(issues)
+
+
+_SMALL_WORDS = {"and", "or", "of", "to", "for", "in", "on", "the", "with", "a"}
+MAX_SKILLS_ROW = 105  # characters; longer rows wrap to a nearly empty line
+
+
+def _tidy_skills(data: dict) -> dict:
+    """Capitals, repeats and row length: things not worth asking a model to fix."""
+
+    def cased(name: str) -> str:
+        words = name.split()
+        return " ".join(
+            w.lower() if i and w.lower() in _SMALL_WORDS else (w[:1].upper() + w[1:])
+            for i, w in enumerate(words)
+        )
+
+    seen: set[str] = set()
+    rows = []
+    for row in data["SKILLS"]:
+        label, _, items = row.partition(":** ")
+        kept: list[str] = []
+        for item in map(cased, filter(None, map(str.strip, items.split(",")))):
+            line = f"{label.lstrip('*')}: {', '.join([*kept, item])}"
+            if item.lower() not in seen and len(line) <= MAX_SKILLS_ROW:
+                kept.append(item)
+                seen.add(item.lower())
+        if kept:
+            rows.append(f"{label}:** {', '.join(kept)}")
+    return {**data, "SKILLS": rows}
 
 
 def _drop_unverified(data: dict, violations: list[str]) -> dict:
@@ -397,6 +513,24 @@ def _text_issues(violations: list[str], roles) -> list[str]:
         for v in violations
         if "Summary" in v or not any(ln in story_library.plain(v) for ln in lines)
     ]
+
+
+def _fill_skills(engine, data, keywords, style_rules) -> dict:
+    """The deterministic Skills steps the old path uses. They only touch
+    SKILLS, and strays() would catch it if one ever touched a bullet."""
+    verified = _verified()
+    try:
+        with open(os.path.join(engine.kb_dir, "cv.md"), encoding="utf-8") as f:
+            cv = f.read()
+    except OSError:
+        cv = ""
+    if cv and verified:
+        data, _ = orc._top_up_verified_skills(data, keywords, style_rules, cv, verified)
+    data, _ = orc._add_jd_phrase_aliases(data, keywords, style_rules)
+    if cv:
+        data, _ = orc._fill_thin_skill_categories(data, style_rules, cv, keywords)
+    data, _ = orc.claims_ledger.drop_banned_skills(data)
+    return dict(data)
 
 
 def _paths(engine, output_filename: str) -> dict[str, str]:

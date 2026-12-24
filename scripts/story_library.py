@@ -144,7 +144,39 @@ def load_titles(profile: str | None = None) -> dict[str, list[str]]:
     return dict(raw)
 
 
-def _numbers(text: str) -> set[str]:
+def load_about(profile: str | None = None) -> list[Story]:
+    """True things about the candidate that belong to no one job. They have no
+    lines: only the Summary and the Why draw on them."""
+    try:
+        with open(path(profile), encoding="utf-8") as f:
+            raw = (yaml.safe_load(f) or {}).get("about") or []
+    except (OSError, yaml.YAMLError) as e:
+        raise LibraryError(f"can't read about: {e}") from e
+    found = []
+    for item in raw:
+        if (
+            not isinstance(item, dict)
+            or set(item) - {"id", "facts", "limits"}
+            or not (item.get("id") and item.get("facts"))
+        ):
+            raise LibraryError(f"about: each entry needs an id and facts: {item!r}")
+        found.append(Story(**item, employer="", sources=[], basis="morgan"))
+    return found
+
+
+def load_skills(profile: str | None = None) -> list[str]:
+    """Approved skills that aren't on the main verified list."""
+    try:
+        with open(path(profile), encoding="utf-8") as f:
+            raw = (yaml.safe_load(f) or {}).get("skills") or []
+    except (OSError, yaml.YAMLError) as e:
+        raise LibraryError(f"can't read skills: {e}") from e
+    if not isinstance(raw, list) or not all(isinstance(x, str) for x in raw):
+        raise LibraryError("skills: must be a list of names")
+    return raw
+
+
+def numbers(text: str) -> set[str]:
     text = _WORD_RE.sub(lambda m: str(_WORDS.index(m.group(1).lower()) + 2), text)
     return {n.replace(",", "") for n in _NUMBER_RE.findall(text)}
 
@@ -177,7 +209,7 @@ def problems(
                 facts.append(by_id[other].facts)
             if line.hold:
                 continue
-            if missing := _numbers(line.text) - _numbers(" ".join(facts)):
+            if missing := numbers(line.text) - numbers(" ".join(facts)):
                 found.append(
                     f"{where} has {', '.join(sorted(missing))}, "
                     "which the story's facts don't"

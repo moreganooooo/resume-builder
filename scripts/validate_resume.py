@@ -68,6 +68,7 @@ _IDENTIFIER_DIGIT_PREFIX = re.compile(r"[A-Za-z]$")
 # same signature and cross-reported as duplicates -- defeating the whole
 # point of the context word below. ("M"/"K" are word chars and so were
 # always captured fine.)
+_ONE_ON_ONE = re.compile(r"\b1:1(?:s\b|\b)")  # a kind of meeting, not a figure
 _METRIC_UNIT_SUFFIX = re.compile(r"^[%+]+")
 # The word (if any) immediately adjacent to a number, e.g. "member" in
 # "12-member" or "Performer" in "Top 10 Performer" -- used so two bullets
@@ -792,6 +793,7 @@ def _extract_metric_signatures(text: str) -> list[tuple[str, str]]:
     entirely -- they aren't metrics at all.
     """
     results = []
+    text = _ONE_ON_ONE.sub("one-on-one", text)
     for match in _METRIC_PATTERN.finditer(text):
         start = match.start()
         if _COMPOUND_LABEL_PREFIX.search(text[max(0, start - 2) : start]):

@@ -23,7 +23,6 @@ import time
 from typing import Callable
 
 import numpy as np
-
 import profile_paths
 from atomic_write import atomic_write
 
@@ -37,7 +36,11 @@ def _real_profile_under_test(base: str) -> bool:
     vectors must never change what a test's mocked embedder is asked for."""
     if "unittest" not in sys.modules:
         return False
-    return os.path.abspath(base).casefold().startswith(_REAL_PROFILES_DIR.casefold() + os.sep)
+    return (
+        os.path.abspath(base)
+        .casefold()
+        .startswith(_REAL_PROFILES_DIR.casefold() + os.sep)
+    )
 
 
 def cache_key(text: str) -> str:

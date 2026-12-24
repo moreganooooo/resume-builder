@@ -65,7 +65,12 @@ Tailors a resume per job description using Gemini/Gemma, then renders it to PDF.
 - `resume tailor <jd> --library` — builds from that library only
   (`scripts/library_build.py`, `scripts/story_picker.py`): a model ranks the
   lines and writes the tagline, Summary, Skills and Why; bullets, titles and
-  dates are never model-written. Opt-in until it wins a blind test, then the
+  dates are never model-written. Every Summary and Why sentence names its
+  sources; code and two models check it against only those
+  (`scripts/cited_text.py`), and one that fails is left out. Company facts are
+  quotes code has found on the company's pages (`scripts/company_facts.py`).
+  The best free writers allow 20 calls a day each
+  (`gemini_client.FULL_SIZE_MODELS`). Opt-in until it wins a blind test, then the
   bullet-bank path goes. `resume bench run <label> --library` benchmarks it.
 - `resume doctor` — environment/dependency/config health check + test
   suite, plain-English summary with a suggested fix per problem.

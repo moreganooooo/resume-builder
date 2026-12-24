@@ -41,7 +41,9 @@ class TouchesJobTest(unittest.TestCase):
             cache.add(list(vectors), list(vectors.values()))
             cache.save()
             skill_staleness._cache.cache_clear()
-        p = patch.object(jd_manager, "_current_skills_hash", return_value=evs._names_sha(names))
+        p = patch.object(
+            jd_manager, "_current_skills_hash", return_value=evs._names_sha(names)
+        )
         p.start()
         self.addCleanup(p.stop)
 
@@ -61,7 +63,9 @@ class TouchesJobTest(unittest.TestCase):
 
     def test_a_new_skill_the_job_names_makes_it_stale(self):
         self._now(OLD + ["Canva"])
-        self.assertTrue(skill_staleness.touches_job(self._evaluation("Python", "canva")))
+        self.assertTrue(
+            skill_staleness.touches_job(self._evaluation("Python", "canva"))
+        )
 
     def test_a_removed_skill_the_job_names_makes_it_stale(self):
         self._now(["Excel"])

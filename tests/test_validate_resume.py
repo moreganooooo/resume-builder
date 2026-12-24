@@ -1340,6 +1340,10 @@ class TestDistinctiveMetricsIgnoreTheContextWord(unittest.TestCase):
         self.assertFalse(self._sigs("Automated AWS ETL pipelines with Glue and S3"))
         self.assertFalse(self._sigs("Provisioned EC2 instances"))
 
+    def test_a_1_to_1_meeting_is_not_a_metric(self):
+        self.assertFalse(self._sigs("Coached reps in weekly 1:1s and 1:1 reviews"))
+        self.assertTrue(self._sigs("Returned 3:1 on spend"))
+
     def test_identifier_guard_does_not_swallow_real_metrics(self):
         """The guard keys on a letter immediately before the digit, so
         ordinary measurements -- which never are -- still register."""

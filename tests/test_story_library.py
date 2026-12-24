@@ -1,6 +1,7 @@
 import copy
 import os
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -149,6 +150,27 @@ class RenderedWidowsTest(unittest.TestCase):
             self.assertEqual(
                 benchmark.rendered_widows("x.pdf", data), [(bullet, "former customers")]
             )
+
+
+class AboutTest(unittest.TestCase):
+    def load(self, body):
+        with tempfile.TemporaryDirectory() as tmp:
+            where = os.path.join(tmp, "library.yml")
+            with open(where, "w", encoding="utf-8") as f:
+                f.write(body)
+            with mock.patch.object(lib, "path", return_value=where):
+                return lib.load_about(), lib.load_skills()
+
+    def test_reads_facts_and_skills(self):
+        about, skills = self.load("about: [{id: a, facts: Likes tea}]\nskills: [Tea]\n")
+        self.assertEqual((about[0].id, about[0].lines), ("a", []))
+        self.assertEqual(skills, ["Tea"])
+        self.assertEqual(self.load("stories: []"), ([], []))
+
+    def test_a_typo_is_an_error(self):
+        for body in ("about: [{id: a, fact: x}]", "about: [{id: a}]", "skills: Tea"):
+            with self.assertRaises(lib.LibraryError, msg=body):
+                self.load(body)
 
 
 if __name__ == "__main__":

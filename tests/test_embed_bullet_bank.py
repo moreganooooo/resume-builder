@@ -295,7 +295,9 @@ class TestMainFlow(unittest.TestCase):
             self.csv_path, index=False
         )
         embed_bullet_bank.main()
-        mock_embed.assert_called_once_with(["two edited"], model=embed_bullet_bank.EMBED_MODEL)
+        mock_embed.assert_called_once_with(
+            ["two edited"], model=embed_bullet_bank.EMBED_MODEL
+        )
         matrix = np.load(self.npy_path)
         self.assertEqual([row[0] for row in matrix], [5.0, 3.0, 10.0])
         self.assertFalse(os.path.exists(self.checkpoint_path))
@@ -348,7 +350,9 @@ class RebuildIndexTest(unittest.TestCase):
         self.assertEqual(
             seen["csv"], "/tmp/other-profile-kb/bullet-bank-keepers-audited.csv"
         )
-        self.assertEqual(seen["npy"], "/tmp/other-profile-kb/bullet_vectors_ge2_d768.npy")
+        self.assertEqual(
+            seen["npy"], "/tmp/other-profile-kb/bullet_vectors_ge2_d768.npy"
+        )
 
 
 if __name__ == "__main__":

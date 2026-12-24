@@ -32,7 +32,9 @@ class VectorCacheTest(unittest.TestCase):
 
     def test_adding_one_name_embeds_exactly_one_phrase(self):
         calls = []
-        embedding_cache.embed_missing(self._cache(), ["Figma", "Salesforce"], fake_embed(calls), 20)
+        embedding_cache.embed_missing(
+            self._cache(), ["Figma", "Salesforce"], fake_embed(calls), 20
+        )
         calls.clear()
         names = ["Excel", "Figma", "Salesforce"]
         cache = self._cache()
@@ -41,7 +43,9 @@ class VectorCacheTest(unittest.TestCase):
         self.assertEqual(cache.matrix_for(names)[:, 0].tolist(), [5.0, 5.0, 10.0])
 
     def test_rows_follow_the_requested_order_after_adds_removals_and_renames(self):
-        embedding_cache.embed_missing(self._cache(), ["a", "bb", "ccc"], fake_embed([]), 20)
+        embedding_cache.embed_missing(
+            self._cache(), ["a", "bb", "ccc"], fake_embed([]), 20
+        )
         cache = self._cache()
         embedding_cache.embed_missing(cache, ["dddd", "a"], fake_embed([]), 20)
         self.assertEqual(cache.matrix_for(["dddd", "a"])[:, 0].tolist(), [4.0, 1.0])
@@ -50,7 +54,9 @@ class VectorCacheTest(unittest.TestCase):
         calls = []
         cache = self._cache()
         embedding_cache.embed_missing(cache, ["Salesforce CRM"], fake_embed(calls), 20)
-        embedding_cache.embed_missing(cache, ["salesforce   crm"], fake_embed(calls), 20)
+        embedding_cache.embed_missing(
+            cache, ["salesforce   crm"], fake_embed(calls), 20
+        )
         self.assertEqual(len(calls), 1)
 
     def test_another_model_or_dimension_starts_fresh(self):
@@ -153,16 +159,22 @@ class SkillsEmbedTest(unittest.TestCase):
 
         dim = self.evs.EMBED_DIM
         self._write(["Salesforce"])
-        with patch.object(self.evs, "embed_batch", side_effect=lambda t: [[1.0] * dim for _ in t]):
+        with patch.object(
+            self.evs, "embed_batch", side_effect=lambda t: [[1.0] * dim for _ in t]
+        ):
             self.assertIsNone(self.evs.refresh(self.tools))
         self.assertTrue(self.evs.index_is_current(["Salesforce"]))
-        self.assertEqual(self.evs.names_for_sha(self.evs._names_sha(["Salesforce"])), ["Salesforce"])
+        self.assertEqual(
+            self.evs.names_for_sha(self.evs._names_sha(["Salesforce"])), ["Salesforce"]
+        )
 
     def test_refresh_never_raises_and_keeps_the_save(self):
         from unittest.mock import patch
 
         self._write(["Salesforce"])
-        with patch.object(self.evs, "embed_batch", side_effect=RuntimeError("rate limited")):
+        with patch.object(
+            self.evs, "embed_batch", side_effect=RuntimeError("rate limited")
+        ):
             warning = self.evs.refresh(self.tools)
         self.assertIn("rate limited", warning)
         self.assertIn("next save or build tries again", warning)
@@ -185,11 +197,17 @@ class SkillsEmbedTest(unittest.TestCase):
         import skills_menu
 
         with (
-            patch.object(skills_menu, "_get_verified_tools_path", return_value=self.tools),
-            patch.object(self.evs, "refresh", return_value="vectors not updated") as refresh,
+            patch.object(
+                skills_menu, "_get_verified_tools_path", return_value=self.tools
+            ),
+            patch.object(
+                self.evs, "refresh", return_value="vectors not updated"
+            ) as refresh,
             patch.object(skills_menu.cli_art, "display_error") as shown,
         ):
-            self.assertTrue(skills_menu._save_verified_tools({"tools": [{"name": "Canva"}]}))
+            self.assertTrue(
+                skills_menu._save_verified_tools({"tools": [{"name": "Canva"}]})
+            )
         refresh.assert_called_once_with(self.tools)
         shown.assert_called_once_with("vectors not updated")
         with open(self.tools) as f:
@@ -199,7 +217,11 @@ class SkillsEmbedTest(unittest.TestCase):
 class RealProfileGuardTest(unittest.TestCase):
     def test_a_cache_in_the_real_profile_is_memory_only_under_test(self):
         base = embedding_cache.cache_base(
-            os.path.join(embedding_cache._REAL_PROFILES_DIR, "morgan", "knowledge_base"), "ge2", 768
+            os.path.join(
+                embedding_cache._REAL_PROFILES_DIR, "morgan", "knowledge_base"
+            ),
+            "ge2",
+            768,
         )
         cache = embedding_cache.VectorCache(base, "gemini-embedding-2", 768)
         self.assertEqual(cache.keys, [])

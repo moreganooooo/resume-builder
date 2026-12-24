@@ -833,5 +833,41 @@ class TestEmbedWithRetryLoop(unittest.TestCase):
         self.assertEqual(result, [0.1, 0.2, 0.3])
 
 
+class GenerateFirstFreeTest(unittest.TestCase):
+    def setUp(self):
+        patcher = patch.dict(gemini_client._benched_until, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def ask(self, replies, clock=None):
+        """(answer, models tried). A model missing from `replies` is down."""
+        tried = []
+
+        def generate(model, *_args, **_options):
+            tried.append(model)
+            if replies.get(model) == "quota":
+                raise SustainedFailureError("quota")
+            return replies.get(model), {}
+
+        ticks = patch.object(gemini_client.time, "monotonic", side_effect=clock)
+        with patch.object(GeminiClient, "generate", side_effect=generate):
+            if clock is None:
+                return gemini_client.generate_first_free(("a", "b"), "s", "c"), tried
+            with ticks:
+                return gemini_client.generate_first_free(("a", "b"), "s", "c"), tried
+
+    def test_a_model_that_is_down_is_skipped_next_time(self):
+        self.assertEqual(self.ask({"b": "hi"}), ("hi", ["a", "a", "b"]))
+        self.assertEqual(self.ask({"b": "hi"}), ("hi", ["b"]))
+
+    def test_none_when_every_model_is_down(self):
+        self.assertEqual(self.ask({"a": "quota"}), (None, ["a", "a", "b", "b"]))
+
+    def test_a_slow_failure_is_not_tried_twice(self):
+        # bench check, start, end, then the benching itself; then model b.
+        clock = [1000, 1000, 1120, 1120, 1120, 1120, 1121, 1121, 1121]
+        self.assertEqual(self.ask({"b": "hi"}, clock), ("hi", ["a", "b"]))
+
+
 if __name__ == "__main__":
     unittest.main()

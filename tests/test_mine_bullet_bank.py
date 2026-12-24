@@ -442,15 +442,15 @@ class TestMineBulletBankStaleEmbeddingsGuard(unittest.TestCase):
             self.assertEqual(kb_dir, self.tmp_dir)
             _write_matching_meta(self.tmp_dir, self.rows)
 
-        with patch("embed_bullet_bank.rebuild_index", side_effect=rebuild) as rebuild_mock:
+        with patch(
+            "embed_bullet_bank.rebuild_index", side_effect=rebuild
+        ) as rebuild_mock:
             results = self.engine.mine_bullet_bank("some JD text", {})
         rebuild_mock.assert_called_once()
         self.assertEqual(len(results), 2)
 
     @patch("orchestrator.GeminiClient.embed", return_value=[1.0, 0.0])
-    def test_meta_hash_mismatch_rebuilds_even_with_matching_row_count(
-        self, mock_embed
-    ):
+    def test_meta_hash_mismatch_rebuilds_even_with_matching_row_count(self, mock_embed):
         # Same row count as when embedded, but the bullet text itself
         # changed since -- the row-count check alone would miss this.
         with open(os.path.join(self.tmp_dir, "bullet_vectors_ge2_d768.meta"), "w") as f:
@@ -468,7 +468,8 @@ class TestMineBulletBankStaleEmbeddingsGuard(unittest.TestCase):
     @patch("orchestrator.GeminiClient.embed", return_value=[1.0, 0.0])
     def test_a_failed_rebuild_stops_the_build(self, mock_embed):
         with patch(
-            "embed_bullet_bank.rebuild_index", side_effect=RuntimeError("embedding quota")
+            "embed_bullet_bank.rebuild_index",
+            side_effect=RuntimeError("embedding quota"),
         ):
             with self.assertRaises(orchestrator.StaleBulletIndexError):
                 self.engine.mine_bullet_bank("some JD text", {})

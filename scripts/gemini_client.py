@@ -391,6 +391,17 @@ MODEL_FALLBACKS = {
     "gemma-4-31b-it": "gemini-3.5-flash-lite",
 }
 
+# Full-size models on the free tier: better writers than flash-lite, but only
+# 20 requests a day each (seen in a 429 on 2026-12-24), so each hands over to
+# the next (generate_first_free). Best writer first: five models wrote the same
+# three jobs, and the fact checker cut none of helium's 24 sentences and 1 to 9
+# of each of the others'.
+FULL_SIZE_MODELS = ("gemini-helium", "gemini-3.6-flash", "gemini-3-flash-preview")
+FULL_SIZE_TIMEOUT = 150
+# An overloaded model often answers on a second try, but one that was this slow
+# to fail is not worth the same wait again.
+SLOW_FAILURE_SECS = 45
+
 # Scoring-path calls (the fit evaluation's narrative calls on EVAL_MODEL,
 # score_keeper_gems on Gemma) swap only between these two. Until 2026-12-18
 # this pair was 3.1-flash-lite <-> Gemma and kept scores off 3.5-flash-lite,
@@ -671,6 +682,9 @@ def _build_generation_config(
         # it explicitly keeps today's behavior identical while
         # making it immune to a future silent default change.
         generation_config["thinkingConfig"] = {"thinkingLevel": "minimal"}
+    elif model in FULL_SIZE_MODELS:
+        # Left alone, these think past the 180 s timeout on a build prompt.
+        generation_config["thinkingConfig"] = {"thinkingLevel": "low"}
     if response_schema is not None:
         generation_config["responseMimeType"] = "application/json"
         # Gemma must also get responseSchema, not just responseMimeType --
@@ -736,12 +750,45 @@ def _evict_cache_entry(cache_name: str) -> None:
         GeminiClient._cache_map.pop(cls_key, None)
 
 
-def _post_generate(url, body, used_key, cache_name, system_instruction):
+def generate_first_free(
+    models, system_instruction: str, contents: str, **options
+) -> str | None:
+    """The first answer from `models`, in order, or None. One that fails is
+    benched, so the next call in this run doesn't wait on it again."""
+    for model in models:
+        if is_benched(model):
+            continue
+        for _ in range(2):
+            began = time.monotonic()
+            try:
+                text, _usage = GeminiClient.generate(
+                    model,
+                    system_instruction,
+                    contents,
+                    model_fallback=False,
+                    max_retries=1,
+                    timeout=FULL_SIZE_TIMEOUT,
+                    **options,
+                )
+            except SustainedFailureError:
+                text = None
+            if text:
+                return text
+            if time.monotonic() - began > SLOW_FAILURE_SECS:
+                break
+        bench_model(model)
+    return None
+
+
+def _post_generate(
+    url, body, used_key, cache_name, system_instruction, timeout: int | None = None
+):
+    timeout = timeout or GeminiClient._timeout
     resp = requests.post(
         url,
         json=body,
         headers={"x-goog-api-key": used_key},
-        timeout=GeminiClient._timeout,
+        timeout=timeout,
     )
     # Self-healing fallback: if cachedContent expired or was evicted (HTTP 400), fall back immediately
     if resp.status_code == 400 and cache_name and "cache" in resp.text.lower():
@@ -758,7 +805,7 @@ def _post_generate(url, body, used_key, cache_name, system_instruction):
             url,
             json=body,
             headers={"x-goog-api-key": used_key},
-            timeout=GeminiClient._timeout,
+            timeout=timeout,
         )
     return resp
 
@@ -1076,6 +1123,7 @@ class GeminiClient(metaclass=_GeminiClientMeta):
         tools: list | None = None,
         inline_file: tuple[bytes, str] | None = None,
         fallbacks: dict | None = None,
+        timeout: int | None = None,
     ) -> tuple[str | None, dict]:
         # fallbacks overrides MODEL_FALLBACKS for an ungrounded call -- e.g.
         # SCORING_FALLBACKS, which keeps a scoring call between EVAL_MODEL and Gemma.
@@ -1183,7 +1231,7 @@ class GeminiClient(metaclass=_GeminiClientMeta):
             used_key = _get_auth_headers(model)["x-goog-api-key"]
             try:
                 resp = _post_generate(
-                    url, body, used_key, cache_name, system_instruction
+                    url, body, used_key, cache_name, system_instruction, timeout
                 )
             except requests.exceptions.RequestException as e:
                 failure_streak += 1
@@ -1198,7 +1246,7 @@ class GeminiClient(metaclass=_GeminiClientMeta):
                     failure_streak = 0
                 sleep_dur = _retry_sleep_secs(attempt)
                 cli_art.console.print(
-                    f"    {cli_art.WARNING} Network error ({GeminiClient._timeout}s): {type(e).__name__}: {str(e)[:120]}. "
+                    f"    {cli_art.WARNING} Network error ({timeout or GeminiClient._timeout}s): {type(e).__name__}: {str(e)[:120]}. "
                     f"Waiting {sleep_dur:.1f}s before retry {attempt+1}/{max_retries}...",
                     soft_wrap=True,
                 )

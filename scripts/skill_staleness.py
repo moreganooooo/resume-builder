@@ -15,11 +15,10 @@ stale, as before: there is no telling what changed.
 
 import functools
 
-import numpy as np
-
 import embed_verified_skills
 import embedding_cache
 import jd_manager
+import numpy as np
 from embed_bullet_bank import vector_cache
 
 # Same threshold as orchestrator.SEMANTIC_SKILL_MATCH_THRESHOLD.

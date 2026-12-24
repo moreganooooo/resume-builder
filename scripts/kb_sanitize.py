@@ -36,7 +36,8 @@ def _drop_private_sections(text: str) -> str:
         heading = lines[0] if lines else ""
         first_body = next((ln for ln in lines[1:] if ln.strip()), "")
         if heading.startswith("## ") and (
-            _PRIVATE_HEADING_RE.search(heading) or _PRIVATE_HEADING_RE.search(first_body)
+            _PRIVATE_HEADING_RE.search(heading)
+            or _PRIVATE_HEADING_RE.search(first_body)
         ):
             continue
         kept.append(part)

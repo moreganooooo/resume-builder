@@ -428,9 +428,9 @@ def _compute_skill_matrix_for_jd(path: str) -> None:
     """
     import json
 
+    import embedding_cache
     import jd_manager
     import numpy as np
-    import embedding_cache
     import profile_paths
     from embed_bullet_bank import BATCH_SIZE, embed_batch, vector_cache
 
@@ -502,7 +502,9 @@ def _score_skill_matrix(skill_names, skill_vecs, verified_vecs, reference) -> li
     skill_matrix = []
     for name, vec in zip(skill_names, skill_vecs):
         if len(vec):
-            scores = cosine_similarity_matrix(np.array(vec, dtype=np.float32), verified_vecs)
+            scores = cosine_similarity_matrix(
+                np.array(vec, dtype=np.float32), verified_vecs
+            )
             max_score = float(np.max(scores)) if len(scores) > 0 else 0.0
             skill_matrix.append(
                 {"skill": name, "coverage": _coverage_percentile(max_score, reference)}
@@ -550,7 +552,9 @@ def refresh_outdated_matrices() -> dict:
         if not phrases or cache.missing(phrases):
             need_api += 1
             continue
-        matrix = _score_skill_matrix(phrases, cache.matrix_for(phrases), verified_vecs, reference)
+        matrix = _score_skill_matrix(
+            phrases, cache.matrix_for(phrases), verified_vecs, reference
+        )
         with jd_source.resolved_jd(jd_path) as (path, _is_db):
             jd_manager.save_skill_matrix(path, matrix, current_sha)
         recomputed += 1

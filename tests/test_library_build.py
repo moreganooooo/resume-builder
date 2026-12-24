@@ -41,21 +41,6 @@ class YearsTest(unittest.TestCase):
         self.assertEqual(lb.years_at("2008 – 2010"), 0)
         self.assertEqual(lb.years_at(""), 0)
 
-    def problems(self, text):
-        return len(lb.year_problems({"SUMMARY_TEXT": text}, {"Acme Co": 8}))
-
-    def test_a_year_count_must_name_its_employer(self):
-        self.assertEqual(self.problems("In 8 years at Acme, I wrote."), 0)
-        self.assertEqual(self.problems("<b>I led.</b> Over eight years at Acme."), 0)
-        self.assertEqual(self.problems("I spent 8 years answering phones."), 1)
-        self.assertEqual(self.problems("I was at Acme. I filed for eight years."), 1)
-
-    def test_a_wrong_or_rounded_up_count_is_caught(self):
-        self.assertEqual(self.problems("I spent 10 years at Acme."), 1)
-        self.assertEqual(self.problems("I spent 8+ years at Acme."), 1)
-        self.assertEqual(self.problems("Many years at Acme taught me."), 1)
-        self.assertEqual(self.problems("I start the school year early."), 0)
-
 
 class StraysTest(unittest.TestCase):
     def strays(self, text, title):
@@ -93,19 +78,82 @@ class TextTest(unittest.TestCase):
         ]
         self.assertEqual(lb._drop_unverified(data, bad)["SKILLS"], ["**Tools:** Word"])
 
-    def test_a_blocking_problem_outweighs_small_ones(self):
+    def test_skills_are_tidied_without_asking_the_model(self):
+        long = ", ".join(f"Skill Number {n}" for n in range(12))
+        data = {"SKILLS": ["**A:** data entry, Editing And Proofing", f"**B:** {long}"]}
+        rows = lb._tidy_skills(data)["SKILLS"]
+        self.assertEqual(rows[0], "**A:** Data Entry, Editing and Proofing")
+        self.assertLessEqual(len(rows[1].replace("*", "")), lb.MAX_SKILLS_ROW)
+        again = lb._tidy_skills({"SKILLS": ["**A:** Word", "**B:** word"]})
+        self.assertEqual(again["SKILLS"], ["**A:** Word"])
+
+    def test_a_blocking_problem_outweighs_more_sentences(self):
         self.assertLess(
-            lb._weight(["Date anchor: x", "Vague count: y"]), lb._weight(["Bad"])
+            lb._weight({"_said": [1]}, ["Vague count: y"]),
+            lb._weight({"_said": [1, 2]}, ["Something fatal"]),
+        )
+        self.assertLess(
+            lb._weight({"_said": [1, 2]}, []), lb._weight({"_said": [1]}, [])
         )
 
-    def test_an_invented_title_falls_back_to_an_approved_one(self):
+
+class FactCheckTest(unittest.TestCase):
+    SOURCES = {"a": "Wrote two guides.", "web-1": 'The company says: "Tea first."'}
+
+    def check(self, written, verdicts, failed=None):
+        failed = {} if failed is None else failed
+        with mock.patch.object(lb.cited_text, "read_twice", return_value=(verdicts, 2)):
+            return lb._fact_check(written, self.SOURCES, {}, "", failed)[:2]
+
+    def test_only_backed_sentences_are_kept(self):
+        written = {
+            "SUMMARY": [
+                {"text": "I wrote two guides. I wrote all guides.", "sources": ["a"]},
+                {"text": "I wrote nine guides.", "sources": ["a"]},
+            ]
+        }
+        said, wrong = self.check(written, ["", "'all guides': says two"])
+        self.assertEqual([s.text for s in said["SUMMARY"]], ["I wrote two guides."])
+        self.assertEqual(len(wrong), 2)
+
+    def test_a_sentence_caught_once_stays_caught(self):
+        written = {"SUMMARY": [{"text": "I wrote all guides.", "sources": ["a"]}]}
+        failed = {}
+        self.check(written, ["says two"], failed)
+        said, wrong = self.check(written, [], failed)
+        self.assertEqual((said["SUMMARY"], len(wrong)), ([], 1))
+
+    def assemble(self, *why):
+        said = {p: [] for p in lb.PARTS}
+        said["SUMMARY"] = [lb.cited_text.Sentence(t, ["a"]) for t in ("One.", "Two.")]
+        said["WHY_FIRST"] = [lb.cited_text.Sentence(t, [i]) for t, i in why]
+        written = {"TITLE_1": "Chief", "SUMMARY": "raw", "SKILLS": []}
         with mock.patch.object(lb.normalize_resume, "normalize", side_effect=dict):
-            data = lb._assemble(
-                {"TITLE_1": "Chief", "WHY_TEXT": "w"}, roles(), TITLES, {}, False
+            return lb._assemble(
+                written, said, roles(), TITLES, {"company_name": "Tea Co"}
             )
+
+    def test_an_invented_title_falls_back_to_an_approved_one(self):
+        data = self.assemble()
         self.assertEqual(data["EXPERIENCE"][0]["title"], "Writer")
-        self.assertEqual(data["WHY_TEXT"], "")
         self.assertNotIn("TITLE_1", data)
+        self.assertNotIn("SUMMARY", data)
+        self.assertEqual(data["SUMMARY_TEXT"], "<strong>One.</strong> Two.")
+
+    def test_a_why_needs_something_about_the_company(self):
+        self.assertEqual(
+            self.assemble(("I write.", "a"), ("I care.", "a"))["WHY_TEXT"], ""
+        )
+        data = self.assemble(("Tea comes first.", "web-1"), ("I write.", "a"))
+        self.assertEqual(data["SECTION_WHY"], "Why Tea Co?")
+        self.assertEqual(
+            data["WHY_TEXT"], "<p><em>Tea comes first.</em> <em>I write.</em></p>"
+        )
+
+    def test_a_short_summary_blocks_the_resume(self):
+        said = [{"part": "SUMMARY"}] * 2
+        self.assertEqual(len(lb._too_short({"_build_meta": {"said": said}})), 1)
+        self.assertEqual(lb._too_short({"_build_meta": {"said": said * 2}}), [])
 
 
 class FitTest(unittest.TestCase):
