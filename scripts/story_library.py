@@ -32,7 +32,17 @@ MAX_PRINTED = 2
 MIN_LAST_WORDS = 5
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_STORY_KEYS = {"id", "employer", "facts", "sources", "basis", "limits", "lines"}
+_STORY_KEYS = {
+    "id",
+    "employer",
+    "facts",
+    "sources",
+    "basis",
+    "limits",
+    "always",
+    "needs",
+    "lines",
+}
 _LINE_KEYS = {"text", "used_in", "also", "hold"}
 _NUMBER_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
 # "one" is left out: it is usually a pronoun.
@@ -61,6 +71,8 @@ class Story:
     sources: list[str]
     basis: str
     limits: str = ""
+    always: bool = False  # on every resume that lists this employer
+    needs: list[str] = field(default_factory=list)  # makes no sense unless one is there
     lines: list[Line] = field(default_factory=list)
 
     def usable(self) -> list[Line]:
@@ -134,6 +146,9 @@ def problems(
     found: list[str] = []
     seen: dict[str, str] = {}
     for story in stories:
+        for other in story.needs:
+            if other not in by_id or by_id[other].employer != story.employer:
+                found.append(f"{story.id} needs an unknown story {other!r}")
         for line in story.lines:
             where = f"{story.id}: {line.text!r}"
             if line.text in seen:
