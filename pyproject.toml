@@ -28,7 +28,7 @@ dependencies = [
     "python-pptx",
     "Pillow>=13.0.0",
     "pdfminer.six",
-    "pypdf>=6.21.4",
+    "pypdf>=7.2.0",
     "pyasn1>=0.6.5",  # Security floor for Google auth's dependency.
     "odfpy",
     "python-jobspy",
