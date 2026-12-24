@@ -211,29 +211,25 @@ def render_json_ld(
     # Work Experience (hasOccupation / knowsAbout)
     work_entries = []
     for exp in resume_data.get("EXPERIENCE", []):
-        work_entries.append(
-            {
-                "@type": "Role",
-                "roleName": exp.get("title", ""),
-                "startDate": (
-                    exp.get("period", "").split("–")[0].strip()
-                    if "–" in exp.get("period", "")
-                    else exp.get("period", "")
-                ),
-                "endDate": (
-                    exp.get("period", "").split("–")[1].strip()
-                    if "–" in exp.get("period", "")
-                    else ""
-                ),
-                "worksFor": {
-                    "@type": "Organization",
-                    "name": exp.get("company", ""),
-                },
-                "description": " ".join(
-                    [_strip_html(b) for b in exp.get("achievements", [])]
-                ),
-            }
-        )
+        # One entry per stint: "08/2025 – 08/2025 and 11/2026 – 12/2026" is
+        # two contracts, not one that ran from 2025 to 2026.
+        for stint in exp.get("period", "").split(" and "):
+            start, _, end = stint.partition("–")
+            work_entries.append(
+                {
+                    "@type": "Role",
+                    "roleName": exp.get("title", ""),
+                    "startDate": start.strip(),
+                    "endDate": end.strip(),
+                    "worksFor": {
+                        "@type": "Organization",
+                        "name": exp.get("company", ""),
+                    },
+                    "description": " ".join(
+                        [_strip_html(b) for b in exp.get("achievements", [])]
+                    ),
+                }
+            )
     if work_entries:
         schema["hasOccupation"] = work_entries
 

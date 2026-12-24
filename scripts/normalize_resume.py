@@ -146,7 +146,7 @@ def _apply_company_metadata(
 ) -> None:
     """Applies the profile's per-company fixed content onto one job in place.
 
-    Covers size/revenue and location metadata, rename notes, fixed titles
+    Covers size/revenue, location and date metadata, rename notes, fixed titles
     and title descriptors, the career note, and the client roster.
     """
     meta = fixed_content.COMPANY_META.get(company)
@@ -155,6 +155,11 @@ def _apply_company_metadata(
             job["size_revenue"] = meta["size_revenue"]
         if "location" in meta:
             job["location"] = meta["location"]
+        # Dates are facts too. Left to the model, 4 of 89 builds put a 2025
+        # contract in 2015. Opt-in per company; don't set it for a company
+        # that appears as two separate entries.
+        if "period" in meta:
+            job["period"] = meta["period"]
 
     rename_note = fixed_content.COMPANY_RENAME_NOTE.get(company)
     if rename_note:

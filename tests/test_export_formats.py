@@ -88,6 +88,15 @@ class TestExportFormats(unittest.TestCase):
         self.assertEqual(schema["hasCredential"][0]["name"], "B.A. English")
         self.assertIn("Email Automation", schema["knowsAbout"])
 
+    def test_json_ld_keeps_two_contracts_apart(self):
+        data = _sample_resume()
+        data["EXPERIENCE"][0]["period"] = "08/2025 – 08/2025 and 11/2026 – 12/2026"
+        jobs = export_formats.render_json_ld(data)["hasOccupation"]
+        self.assertEqual(
+            [(j["startDate"], j["endDate"]) for j in jobs],
+            [("08/2025", "08/2025"), ("11/2026", "12/2026")],
+        )
+
     def test_render_json_ld_string(self):
         data = _sample_resume()
         json_str = export_formats.render_json_ld_string(data)

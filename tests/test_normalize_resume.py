@@ -1,6 +1,7 @@
 import os
 import sys
 import unittest
+from unittest import mock
 
 SCRIPTS_DIR = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"
@@ -338,6 +339,30 @@ class TestStintAnnotationStripping(unittest.TestCase):
             ),
             "mIQroTech Inc.",
         )
+
+
+class TestFixedPeriod(unittest.TestCase):
+    """Job dates are facts. The model once typed 08/2015 for a 2025 contract."""
+
+    def _period(self, meta, typed):
+        job = {"company": "Acme", "period": typed}
+        fixed = mock.Mock(
+            COMPANY_META={"Acme": meta},
+            COMPANY_RENAME_NOTE={},
+            COMPANY_FIXED_TITLE={},
+            COMPANY_TITLE_DESCRIPTOR={},
+            CAREER_NOTE_COMPANY="",
+            CLIENTS={},
+        )
+        normalize_resume._apply_company_metadata(job, "Acme", fixed, True)
+        return job["period"]
+
+    def test_profile_dates_replace_what_the_model_typed(self):
+        both = "08/2025 – 08/2025 and 11/2026 – 12/2026"
+        self.assertEqual(self._period({"period": both}, "08/2015 – 08/2015"), both)
+
+    def test_a_company_without_fixed_dates_keeps_the_models(self):
+        self.assertEqual(self._period({}, "08/2016 – 08/2024"), "08/2016 – 08/2024")
 
 
 class TestNumericPeriod(unittest.TestCase):
