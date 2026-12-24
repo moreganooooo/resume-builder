@@ -211,7 +211,7 @@ def render_json_ld(
     # Work Experience (hasOccupation / knowsAbout)
     work_entries = []
     for exp in resume_data.get("EXPERIENCE", []):
-        # One entry per stint: "08/2025 – 08/2025 and 11/2026 – 12/2026" is
+        # One entry per stint: "08/2025 and 11/2026 – 12/2026" is
         # two contracts, not one that ran from 2025 to 2026.
         for stint in exp.get("period", "").split(" and "):
             start, _, end = stint.partition("–")
@@ -220,7 +220,8 @@ def render_json_ld(
                     "@type": "Role",
                     "roleName": exp.get("title", ""),
                     "startDate": start.strip(),
-                    "endDate": end.strip(),
+                    # A lone month ends when it starts; blank reads as ongoing.
+                    "endDate": end.strip() or start.strip(),
                     "worksFor": {
                         "@type": "Organization",
                         "name": exp.get("company", ""),
