@@ -186,10 +186,20 @@ def bootstrap_cmd():
     is_flag=True,
     help="With --library: use approved text alone. Free, quick, less tailored.",
 )
-def tailor(jd_file, master, output, library, no_ai):
+@click.option(
+    "--paste",
+    is_flag=True,
+    help="With --library: use any chat app as the writer, by copy and paste.",
+)
+def tailor(jd_file, master, output, library, no_ai, paste):
     """Tailor + render a resume for a single JD file."""
-    if no_ai and not library:
-        raise click.UsageError("--no-ai only works together with --library.")
+    if (no_ai or paste) and not library:
+        raise click.UsageError("--no-ai and --paste only work with --library.")
+    if paste:
+        import paste_writer
+
+        if not paste_writer.available():
+            raise click.UsageError("--paste needs a terminal and a clipboard.")
     cli_art.display_banner(f"Tailoring: {jd_file}")
     completed, failed = orchestrator.run_pipeline(
         jd_path=jd_file,
@@ -197,6 +207,7 @@ def tailor(jd_file, master, output, library, no_ai):
         output_filename=output,
         library=library,
         ai=not no_ai,
+        paste=paste,
     )
     if failed and not completed:
         raise SystemExit(1)

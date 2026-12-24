@@ -286,7 +286,7 @@ class ApprovedTextTest(unittest.TestCase):
                 {"side_effect": lb.SustainedFailureError("quota")},
             ):
                 with mock.patch.object(lb.GeminiClient, "generate", **answer):
-                    self.assertIsNone(lb._write("s", "ask", {}))
+                    self.assertIsNone(lb._write("s", "ask", {"response_schema": {}}))
 
 
 class FitTest(unittest.TestCase):

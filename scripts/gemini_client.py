@@ -394,10 +394,17 @@ MODEL_FALLBACKS = {
 
 # Full-size models on the free tier: better writers than flash-lite, but only
 # 20 requests a day each (seen in a 429 on 2026-12-24), so each hands over to
-# the next (generate_first_free). Best writer first: five models wrote the same
-# three jobs, and the fact checker cut none of helium's 24 sentences and 1 to 9
-# of each of the others'.
-FULL_SIZE_MODELS = ("gemini-helium", "gemini-3.6-flash", "gemini-3-flash-preview")
+# the next (generate_first_free). Best writer first, by how many first-draft
+# sentences the fact checker questioned on the same three jobs (2026-12-24):
+# hydrogen 1 of 24, helium 6 of 48 over two rounds, 3.8-flash 7 of 16. Gemma has
+# far more calls a day, but its 16k tokens a minute can't hold the prompt.
+FULL_SIZE_MODELS = (
+    "gemini-4-hydrogen",
+    "gemini-helium",
+    "gemini-3.6-flash",
+    "gemini-3-flash-preview",
+    "gemini-3.8-flash",
+)
 FULL_SIZE_TIMEOUT = 150
 # An overloaded model often answers on a second try, but one that was this slow
 # to fail is not worth the same wait again.
@@ -763,6 +770,26 @@ def without_ai(off: bool = True):
         yield
     finally:
         _AI_OFF[0] = before
+
+
+_BY_HAND: list = [None]
+
+
+@contextmanager
+def by_hand(ask):
+    """While on, ask_by_hand() puts its question to the person through
+    `ask(system, contents, schema)`. None turns nothing on."""
+    before, _BY_HAND[0] = _BY_HAND[0], ask
+    try:
+        yield
+    finally:
+        _BY_HAND[0] = before
+
+
+def ask_by_hand(system: str, contents: str, schema: dict) -> str | None:
+    """An answer the person fetched from a chat app, or None."""
+    ask = _BY_HAND[0]
+    return ask(system, contents, schema) if ask else None
 
 
 def generate_first_free(

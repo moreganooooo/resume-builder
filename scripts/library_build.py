@@ -26,6 +26,7 @@ import company_facts
 import jd_manager
 import normalize_resume
 import orchestrator as orc
+import paste_writer
 import profile_paths
 import situational_roles
 import skills_menu
@@ -38,6 +39,8 @@ from gemini_client import (
     FULL_SIZE_MODELS,
     GeminiClient,
     SustainedFailureError,
+    ask_by_hand,
+    by_hand,
     generate_first_free,
     without_ai,
 )
@@ -47,6 +50,7 @@ BACKUP_WRITER = "gemini-3.5-flash-lite"  # when no full-size model is free
 WRITE_TRIES = 5  # each after the first only redoes the sentences that failed
 # The parts written sentence by sentence, each with the sources it rests on.
 PARTS = ("SUMMARY", "WHY_FIRST", "WHY_SECOND")
+PASTE_TRIES = 2  # by hand, each one is work for a person
 MIN_SUMMARY = 3  # sentences; a shorter one is kept as a draft
 EXAMPLES = 4
 _UNVERIFIED_RE = re.compile(r"Hallucinated skill or tool detected: '([^']+)'")
@@ -59,14 +63,16 @@ def build(
     output_filename: str | None = None,
     job_key=None,
     ai: bool = True,
+    paste: bool = False,
 ) -> dict | None:
     """Returns the finished resume data, or {} when it was kept as a draft.
-    ai=False builds from approved text alone and asks no model anything."""
-    with without_ai(not ai):
-        return _build(engine, jd_path, output_filename, job_key, ai)
+    ai=False builds from approved text alone and asks no model anything.
+    paste=True has the person carry the writing to a chat app and back."""
+    with without_ai(not ai), by_hand(paste_writer.ask if paste else None):
+        return _build(engine, jd_path, output_filename, job_key, ai, paste)
 
 
-def _build(engine, jd_path, output_filename, job_key, ai) -> dict | None:
+def _build(engine, jd_path, output_filename, job_key, ai, paste) -> dict | None:
     job_key = job_key or jd_manager.compute_job_key(jd_path)
     jd_text = jd_manager.read_jd_text(jd_path)
     job = orc._parse_jd_data(jd_text) or {}
@@ -143,7 +149,7 @@ def _build(engine, jd_path, output_filename, job_key, ai) -> dict | None:
         return _drop_unverified(draft, check(draft))
 
     written: dict = {}
-    for attempt in range(WRITE_TRIES):
+    for attempt in range(PASTE_TRIES if paste else WRITE_TRIES):
         options: dict[str, Any] = {
             "response_schema": schema,
             "temperature": 0.3 * attempt,
@@ -322,7 +328,8 @@ def _keywords(engine, checkpoint, job, jd_text, job_key, jd_path, ai):
 def _write(system: str, ask: str, options: dict) -> dict | None:
     """One draft from the best writer that is free, {} when it can't be read,
     or None when no writer answered."""
-    text = generate_first_free(FULL_SIZE_MODELS, system, ask, **options)
+    text = ask_by_hand(system, ask, options["response_schema"])
+    text = text or generate_first_free(FULL_SIZE_MODELS, system, ask, **options)
     try:
         if not text:
             text, _usage = GeminiClient.generate(BACKUP_WRITER, system, ask, **options)

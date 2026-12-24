@@ -73,7 +73,8 @@ Tailors a resume per job description using Gemini/Gemma, then renders it to PDF.
   (`gemini_client.FULL_SIZE_MODELS`). No paid plan, second key or working model
   may ever be required: approved text (`frames:` in the library,
   `scripts/approved_frame.py`) fills what the models leave, and `--no-ai` asks
-  none. `_build_meta.level` is `full`, `filled` or `basic` (no new writing).
+  none. `--paste` uses any chat app as the writer (`scripts/paste_writer.py`);
+  its answers go through the same checks. `_build_meta.level` is `full`, `filled` or `basic` (no new writing).
   Opt-in until it wins a blind test, then the
   bullet-bank path goes. `resume bench run <label> --library` benchmarks it.
 - `resume doctor` — environment/dependency/config health check + test

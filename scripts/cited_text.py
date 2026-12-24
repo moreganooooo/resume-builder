@@ -16,7 +16,13 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 import story_library
-from gemini_client import GeminiClient, generate_first_free, is_benched
+from gemini_client import (
+    GeminiClient,
+    SustainedFailureError,
+    ask_by_hand,
+    generate_first_free,
+    is_benched,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -198,9 +204,13 @@ def judge(
         blocks.append(f"SENTENCE {n}: {s.text}\nSOURCES {n}:\n" + "\n".join(given))
     asked = f"ALWAYS TRUE:\n{always}\n\n" + "\n\n".join(blocks)
     if model == JUDGE_MODEL:
-        text, _ = GeminiClient.generate(
-            model, _JUDGE, asked, response_schema=_JUDGE_SCHEMA
-        )
+        try:
+            text, _ = GeminiClient.generate(
+                model, _JUDGE, asked, response_schema=_JUDGE_SCHEMA
+            )
+        except SustainedFailureError:
+            text = None
+        text = text or ask_by_hand(_JUDGE, asked, _JUDGE_SCHEMA)
     else:  # only worth having if it is a different model, so no stand-in
         text = generate_first_free(
             (model,), _JUDGE, asked, response_schema=_JUDGE_SCHEMA
