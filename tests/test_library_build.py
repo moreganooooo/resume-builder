@@ -100,10 +100,11 @@ class TextTest(unittest.TestCase):
 class FactCheckTest(unittest.TestCase):
     SOURCES = {"a": "Wrote two guides.", "web-1": 'The company says: "Tea first."'}
 
-    def check(self, written, verdicts, failed=None):
+    def check(self, written, verdicts, failed=None, kept=None):
         failed = {} if failed is None else failed
+        kept = kept or {p: {} for p in lb.PARTS}
         with mock.patch.object(lb.cited_text, "read_twice", return_value=(verdicts, 2)):
-            return lb._fact_check(written, self.SOURCES, {}, "", failed)[:2]
+            return lb._fact_check(written, self.SOURCES, {}, "", failed, kept)[:2]
 
     def test_only_backed_sentences_are_kept(self):
         written = {
@@ -113,15 +114,61 @@ class FactCheckTest(unittest.TestCase):
             ]
         }
         said, wrong = self.check(written, ["", "'all guides': says two"])
-        self.assertEqual([s.text for s in said["SUMMARY"]], ["I wrote two guides."])
-        self.assertEqual(len(wrong), 2)
+        texts = {n: [s.text for s in slot] for n, slot in said["SUMMARY"].items()}
+        self.assertEqual(texts, {0: ["I wrote two guides."]})
+        self.assertEqual(set(wrong), {("SUMMARY", 0), ("SUMMARY", 1)})
 
     def test_a_sentence_caught_once_stays_caught(self):
         written = {"SUMMARY": [{"text": "I wrote all guides.", "sources": ["a"]}]}
         failed = {}
         self.check(written, ["says two"], failed)
         said, wrong = self.check(written, [], failed)
-        self.assertEqual((said["SUMMARY"], len(wrong)), ([], 1))
+        self.assertEqual((said["SUMMARY"], len(wrong)), ({}, 1))
+
+    def test_a_finished_sentence_is_not_read_again(self):
+        line = lb.cited_text.Sentence("I wrote two guides.", ["a"])
+        written = {"SUMMARY": [{"text": line.text, "sources": ["a"]}]}
+        kept = {p: {} for p in lb.PARTS} | {"SUMMARY": {0: [line]}}
+        with mock.patch.object(lb.cited_text, "read_twice") as read:
+            said, wrong, _ = lb._fact_check(written, self.SOURCES, {}, "", {}, kept)
+        read.assert_not_called()
+        self.assertEqual((said["SUMMARY"], wrong), ({0: [line]}, {}))
+
+    def merge(self, kept, said, wrong=None):
+        """SUMMARY only, as {place: (text, source)} in and {place: text} out."""
+        wrong = {} if wrong is None else wrong
+        empty = {p: {} for p in lb.PARTS}
+        slots = [
+            empty
+            | {
+                "SUMMARY": {
+                    n: [lb.cited_text.Sentence(t, [i])] for n, (t, i) in d.items()
+                }
+            }
+            for d in (kept, said)
+        ]
+        bullets = [{"company": "Acme", "achievements": ["Sold 40 kilos of tea"]}]
+        out = lb._merge(*slots, wrong, bullets, {"calm"})["SUMMARY"]
+        return {n: slot[0].text for n, slot in out.items()}
+
+    def test_an_older_sentence_fills_a_place_the_new_draft_got_wrong(self):
+        kept = {0: ("Old one.", "a"), 1: ("Old two.", "b")}
+        self.assertEqual(
+            self.merge(kept, {0: ("New one.", "c")}), {0: "New one.", 1: "Old two."}
+        )
+
+    def test_no_story_is_told_twice_but_a_trait_may_come_up_again(self):
+        self.assertEqual(
+            self.merge({1: ("Old.", "a")}, {0: ("New.", "a")}), {0: "New."}
+        )
+        self.assertEqual(
+            len(self.merge({1: ("Old.", "calm")}, {0: ("New.", "calm")})), 2
+        )
+
+    def test_a_sentence_that_repeats_a_bullet_is_sent_back(self):
+        wrong = {}
+        self.assertEqual(self.merge({}, {0: ("I sold 40 kilos.", "a")}, wrong), {})
+        self.assertIn("repeats a finished bullet", wrong[("SUMMARY", 0)][0])
 
     def assemble(self, *why):
         said = {p: [] for p in lb.PARTS}

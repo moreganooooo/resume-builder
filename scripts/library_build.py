@@ -34,7 +34,7 @@ from gemini_client import FULL_SIZE_MODELS, GeminiClient, generate_first_free
 from render_html import render_html
 
 BACKUP_WRITER = "gemini-3.5-flash-lite"  # when no full-size model is free
-WRITE_TRIES = 3
+WRITE_TRIES = 5  # each after the first only redoes the sentences that failed
 # The parts written sentence by sentence, each with the sources it rests on.
 PARTS = ("SUMMARY", "WHY_FIRST", "WHY_SECOND")
 MIN_SUMMARY = 3  # sentences; a shorter one is kept as a draft
@@ -105,6 +105,9 @@ def build(
     data: dict = {}
     issues: list[str] = []  # what is still wrong with `data`, the best draft
     failed: dict[str, str] = {}  # sentences already caught, so none slips by later
+    kept: Slots = {part: {} for part in PARTS}  # sentences that need no more work
+    bullets = story_picker.experience(roles)
+    about = {a.id for a in story_library.load_about()}
     readers = cited_text.READERS
     ask = contents
     for attempt in range(WRITE_TRIES):
@@ -118,14 +121,32 @@ def build(
         written = GeminiClient.parse_json(text)
         if not written.get("SUMMARY"):
             continue
-        said, wrong, read_by = _fact_check(written, sources, spans, always, failed)
+        said, wrong, read_by = _fact_check(
+            written,
+            sources,
+            spans,
+            always,
+            failed,
+            kept,
+            str(job.get("job_title") or ""),
+        )
         readers = min(readers, read_by)
+        kept = _merge(kept, said, wrong, bullets, about)
         # A sentence that failed is left out, so a draft is only ever short,
         # never false.
-        draft = _assemble(written, said, roles, titles, job)
+        flat = {
+            part: [s for _, slot in sorted(kept[part].items()) for s in slot]
+            for part in PARTS
+        }
+        draft = _assemble(written, flat, roles, titles, job)
         draft = _drop_unverified(_tidy_skills(draft), check(draft))
         draft = _fill_skills(engine, draft, keywords, style_rules)
-        found = wrong + _text_issues(check(draft), roles)
+        found = [
+            f"{part}, sentence {slot + 1}: {problem}"
+            for (part, slot), problems in wrong.items()
+            if slot not in kept[part]
+            for problem in problems
+        ] + _text_issues(check(draft), roles)
         if not data or _weight(draft, found) < _weight(data, issues):
             data, issues = draft, found
         if not found:
@@ -133,12 +154,13 @@ def build(
         cli_art.print_literal(f"  Draft {attempt + 1}: {len(found)} thing(s) to fix.")
         for issue in found:
             cli_art.detail(f"    - {issue}")
-        last = {k: written.get(k) for k in ("TAGLINE", *PARTS, "SKILLS")}
         ask = (
             f"{contents}\n\n=== YOUR LAST DRAFT ===\n"
-            + json.dumps(last, ensure_ascii=False)
-            + "\n\n=== FIX THESE, KEEP THE REST ===\n- "
-            + "\n- ".join(found)
+            + json.dumps(_last_draft(written, kept), ensure_ascii=False)
+            + "\n\nReturn every sentence marked finished word for word, in the "
+            "same place, with the same sources. For each problem below, cut the "
+            "words nothing backs, or name the id that does back them."
+            "\n\n=== FIX THESE ===\n- " + "\n- ".join(found)
         )
     if not data:
         cli_art.print_literal("  The model returned no usable text.")
@@ -356,40 +378,123 @@ def _title_fields(titles, roles) -> dict[str, tuple[str, list[str]]]:
     }
 
 
+# {part: {place in the part: the sentences there}}. The writer is asked for one
+# sentence a place, but sometimes puts two in it.
+Slots = dict[str, dict[int, list[cited_text.Sentence]]]
+Problems = dict[tuple[str, int], list[str]]
+
+
 def _fact_check(
-    written: dict, sources: dict, spans: dict, always: str, failed: dict[str, str]
-) -> tuple[dict[str, list[cited_text.Sentence]], list[str], int]:
-    """({part: sentences that hold up}, what is wrong with the others, how many
+    written: dict,
+    sources: dict,
+    spans: dict,
+    always: str,
+    failed: dict[str, str],
+    kept: Slots,
+    title: str = "",
+) -> tuple[Slots, Problems, int]:
+    """(the sentences that hold up, what is wrong with the others, how many
     readers checked them). Adds what it catches to `failed`: a reader can pass
-    today what it caught a minute ago."""
+    today what it caught a minute ago. A sentence in `kept` isn't read again."""
+    passed = {
+        (s.text, tuple(s.sources))
+        for part in kept.values()
+        for slot in part.values()
+        for s in slot
+    }
     rows = [
-        (part, cited_text.Sentence(text, list(s["sources"])))
+        (part, slot, cited_text.Sentence(text, list(s["sources"])))
         for part in PARTS
-        for s in written.get(part) or []
+        for slot, s in enumerate(written.get(part) or [])
         # The writer sometimes puts two sentences in one entry, and the checker
         # finds less wrong in a longer text.
         for text in cited_text.split(str(s.get("text") or ""))
     ]
     found = [
         failed.get(s.text) or cited_text.code_problem(s, sources, spans)
-        for _, s in rows
+        for _, _, s in rows
     ]
-    left = [i for i, problem in enumerate(found) if not problem]
-    verdicts, readers = cited_text.read_twice(
-        [rows[i][1] for i in left], sources, always
-    )
+    left = [
+        i
+        for i, problem in enumerate(found)
+        if not problem and (rows[i][2].text, tuple(rows[i][2].sources)) not in passed
+    ]
+    verdicts: list[str] = []
+    readers = cited_text.READERS
+    if left:
+        verdicts, readers = cited_text.read_twice(
+            [rows[i][2] for i in left], sources, always, title
+        )
     for i, verdict in zip(left, verdicts):
         if verdict:
             found[i] = f"isn't backed by its sources: {verdict}"
-            failed[rows[i][1].text] = found[i]
-    said: dict[str, list[cited_text.Sentence]] = {part: [] for part in PARTS}
-    wrong = []
-    for (part, sentence), problem in zip(rows, found):
+            failed[rows[i][2].text] = found[i]
+    said: Slots = {part: {} for part in PARTS}
+    wrong: Problems = {}
+    for (part, slot, sentence), problem in zip(rows, found):
         if problem:
-            wrong.append(f"{part}: {sentence.text!r} {problem}")
+            wrong.setdefault((part, slot), []).append(f"{sentence.text!r} {problem}")
         else:
-            said[part].append(sentence)
+            said[part].setdefault(slot, []).append(sentence)
     return said, wrong, readers
+
+
+def _merge(
+    kept: Slots, said: Slots, wrong: Problems, bullets: list, about: set[str]
+) -> Slots:
+    """The finished sentences so far. A new one takes its place unless it repeats
+    a bullet, which goes in `wrong`; an older one fills a place the new draft
+    got wrong, unless the new draft now tells that story elsewhere."""
+    out: Slots = {}
+    for part in PARTS:
+        new = {}
+        for slot, sentences in said[part].items():
+            if repeats := [r for s in sentences for r in _repeats(part, s, bullets)]:
+                wrong.setdefault((part, slot), []).extend(repeats)
+            else:
+                new[slot] = sentences
+        told = {i for slot in new.values() for i in _stories(slot, about)}
+        old = {
+            slot: sentences
+            for slot, sentences in kept[part].items()
+            if slot not in new and not told & _stories(sentences, about)
+        }
+        out[part] = {**old, **new}
+    return out
+
+
+def _stories(sentences: list[cited_text.Sentence], about: set[str]) -> set[str]:
+    """The stories told, leaving out what may come up twice: facts about the
+    candidate or the company, and hopes."""
+    ids = {i for s in sentences for i in s.sources}
+    return {i for i in ids - about - {cited_text.HOPE} if not i.startswith("web-")}
+
+
+def _repeats(part: str, s: cited_text.Sentence, bullets: list) -> list[str]:
+    """Where this sentence repeats a finished bullet's number or wording."""
+    field = "SUMMARY_TEXT" if part == "SUMMARY" else "WHY_TEXT"
+    data = {field: s.text, "EXPERIENCE": bullets}
+    return [
+        f"{s.text!r} repeats a finished bullet: {v}"
+        for v in validate_resume._check_metric_uniqueness(data)
+        + validate_resume._check_cross_section_redundancy(data)
+        if "Summary" in v or "Why" in v
+    ][:1]
+
+
+def _last_draft(written: dict, kept: Slots) -> dict:
+    """What the writer sees of its last draft, with finished sentences marked."""
+    out = {k: written.get(k) for k in ("TAGLINE", "SKILLS")}
+    for part in PARTS:
+        rows = dict(enumerate(written.get(part) or []))
+        for slot, sentences in kept[part].items():
+            rows[slot] = {
+                "sources": sentences[0].sources,
+                "text": " ".join(s.text for s in sentences),
+                "finished": True,
+            }
+        out[part] = [row for _, row in sorted(rows.items())]
+    return out
 
 
 def _assemble(written, said, roles, titles, job) -> dict:

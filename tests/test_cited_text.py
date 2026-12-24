@@ -103,6 +103,18 @@ class JudgeTest(unittest.TestCase):
         found, _ = self.judge(json.dumps({"results": rows}), n=1)
         self.assertIn("isn't in the sources", found[0])
 
+    def test_the_new_jobs_title_needs_no_proof_but_more_than_that_does(self):
+        title = "Senior Lifecycle Marketing Manager"
+        for text, label in (
+            ("I'm a lifecycle marketing manager", True),
+            ("The applicant is a marketer.", True),
+            ("I am a senior marketer", False),
+            ("I'm a sales manager", False),
+            ("I'm a marketer with eight years of experience", False),
+            ("I managed lifecycle marketing", False),
+        ):
+            self.assertEqual(ct._is_job_title(text, title), label, text)
+
     def test_nothing_to_check_makes_no_call(self):
         with mock.patch.object(ct.GeminiClient, "generate") as call:
             self.assertEqual(ct.judge([], SOURCES, ""), [])
@@ -117,7 +129,7 @@ class ReadTwiceTest(unittest.TestCase):
     ]
 
     def read(self, replies):
-        def judge(asked, sources, always, model=ct.JUDGE_MODEL):
+        def judge(asked, sources, always, model=ct.JUDGE_MODEL, title=""):
             self.assertEqual(len(asked), 2)
             if isinstance(replies[model], Exception):
                 raise replies[model]

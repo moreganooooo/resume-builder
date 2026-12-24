@@ -150,7 +150,7 @@ def is_only_hope(s: Sentence) -> bool:
 
 
 def read_twice(
-    sentences: list[Sentence], sources: dict[str, str], always: str
+    sentences: list[Sentence], sources: dict[str, str], always: str, title: str = ""
 ) -> tuple[list[str], int]:
     """(verdicts, how many readers there were). A sentence fails if either
     reader finds a problem. The second reader's free quota is small, so it can
@@ -158,8 +158,8 @@ def read_twice(
     todo = [i for i, s in enumerate(sentences) if not is_only_hope(s)]
     asked = [sentences[i] for i in todo]
     with ThreadPoolExecutor(1) as pool:
-        waiting = pool.submit(_second, asked, sources, always)
-        first = judge(asked, sources, always)
+        waiting = pool.submit(_second, asked, sources, always, title)
+        first = judge(asked, sources, always, title=title)
         second = waiting.result()
     out = [""] * len(sentences)
     for n, i in enumerate(todo):
@@ -167,12 +167,14 @@ def read_twice(
     return out, READERS if second is not None else 1
 
 
-def _second(asked: list, sources: dict, always: str) -> list[str] | None:
+def _second(
+    asked: list, sources: dict, always: str, title: str = ""
+) -> list[str] | None:
     for model in SECOND_MODELS:
         if is_benched(model):
             continue
         try:
-            return judge(asked, sources, always, model)
+            return judge(asked, sources, always, model, title)
         except Exception as e:  # a missing second opinion is reported, not fatal
             logger.info("second fact check on %s failed: %s", model, e)
     return None
@@ -183,6 +185,7 @@ def judge(
     sources: dict[str, str],
     always: str,
     model: str = JUDGE_MODEL,
+    title: str = "",
 ) -> list[str]:
     """One entry per sentence: "" when supported, or what isn't and why."""
     if not sentences:
@@ -211,7 +214,7 @@ def judge(
     if missing := [n for n in range(1, len(sentences) + 1) if n not in found]:
         if len(missing) == len(sentences):
             raise JudgeError("the fact check skipped every sentence")
-        rest = judge([sentences[n - 1] for n in missing], sources, always, model)
+        rest = judge([sentences[n - 1] for n in missing], sources, always, model, title)
         asked_again = dict(zip(missing, rest))
     out = []
     for n, s in enumerate(sentences, 1):
@@ -219,8 +222,29 @@ def judge(
             out.append(asked_again[n])
             continue
         read = " ".join([always, *(sources[i] for i in s.sources if i in sources)])
-        out.append(_unbacked(found[n].get("claims") or [], read))
+        claims = [
+            c
+            for c in found[n].get("claims") or []
+            if not _is_job_title(str(c.get("claim") or ""), title)
+        ]
+        out.append(_unbacked(claims, read))
     return out
+
+
+_LABEL_RE = re.compile(r"(?:I am|I'm|The applicant is)(?: an?)? ([^,.;]+)\.?", re.I)
+
+
+def _is_job_title(claim: str, title: str) -> bool:
+    """Whether a claim is only the new job's title, as in "I'm a marketer who".
+    Approved resumes open that way, but readers told so still ask for proof."""
+
+    def stems(text: str) -> set[str]:
+        words = re.findall(r"[a-z]+", text.lower())
+        return {w[:6] for w in words if w not in ("and", "of", "for", "the")}
+
+    m = _LABEL_RE.fullmatch(claim.strip())
+    found = stems(m[1]) if m else set()
+    return bool(found) and "senior" not in found and found <= stems(title)
 
 
 def _unbacked(claims: list, given: str) -> str:

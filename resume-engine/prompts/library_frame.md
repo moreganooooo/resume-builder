@@ -16,6 +16,7 @@ SOURCES lists everything you may say, each with an id. For every sentence, first
 - Obey every LIMIT.
 - Leave out calendar dates, such as "summer 2022".
 - YEARS says how long each job lasted. Those are the only year counts you may state, each in a sentence that names its employer, and only for work done there. YEARS is not an id. Never add them up, and never write "10+ years".
+- "For eight years" goes with work that lasted, such as writing or selling. With something done once, say "In my eight years at X, I founded...".
 - When the job asks for something the candidate hasn't done, don't mention it, except as a hope to learn or do it.
 
 # TAGLINE
