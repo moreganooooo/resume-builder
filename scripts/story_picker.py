@@ -6,10 +6,12 @@ right answer: one use per story, how many bullets each role gets, and which
 bullet goes first when the page overflows. No bullet is written or reworded.
 """
 
+from collections import Counter
 from dataclasses import dataclass, field
 
 import gemini_client
 import situational_roles
+import validate_resume
 from story_library import Line, Story
 
 MODEL = "gemini-3.5-flash-lite"
@@ -132,15 +134,19 @@ def choose(
     ranked: dict[str, list[str]], roles: list[Role], stories: list[Story]
 ) -> list[Role]:
     """Fills each role from its ranking. Ids the model made up or put under the
-    wrong employer are ignored; lines it left out follow in library order."""
+    wrong employer are ignored; lines it left out follow in library order. A
+    line that would repeat a number, or open like another in its role, gives
+    way to the next one."""
     ids = line_ids(stories)
+    numbers: set[str] = set()
+    verbs: Counter[str | None] = Counter()
     for role in roles:
         own = [i for i, p in ids.items() if p.story.employer == role.name]
         order = [i for i in dict.fromkeys(ranked.get(role.name, [])) if i in own]
         order += [i for i in own if i not in order]
         # sorted() is stable, so the model's order holds within each group.
         order.sort(key=lambda i: not ids[i].story.always)
-        role.picks = _fill([ids[i] for i in order], role.count)
+        role.picks = _fill([ids[i] for i in order], role.count, numbers, verbs)
         if len(role.picks) < role.floor:
             raise PickError(
                 f"{role.name} needs {role.floor} bullets; "
@@ -149,9 +155,12 @@ def choose(
     return roles
 
 
-def _fill(order: list[Pick], count: int) -> list[Pick]:
+def _fill(order: list[Pick], count: int, numbers: set, verbs: Counter) -> list[Pick]:
+    """The best `count` picks. `numbers` and `verbs` carry what earlier roles
+    used, and are added to."""
     picks: list[Pick] = []
     spent: set[str] = set()
+    opened: set[str | None] = set()
     waiting = list(order)
     while len(picks) < count:
         for pick in waiting:
@@ -160,8 +169,16 @@ def _fill(order: list[Pick], count: int) -> list[Pick]:
                 continue
             if pick.story.needs and not spent & set(pick.story.needs):
                 continue
+            stated, verb = validate_resume.uniqueness_keys(pick.line.text)
+            if stated & numbers or (verb and verb in opened):
+                continue
+            if verb and verbs[verb] >= validate_resume.MAX_OPENING_VERB_USES:
+                continue
             picks.append(pick)
             spent |= tells
+            numbers |= stated
+            opened.add(verb)
+            verbs[verb] += 1
             waiting.remove(pick)
             break
         else:

@@ -102,7 +102,7 @@ def _engine_for(out_dir: str):
     return engine
 
 
-def run_one(label: str, entry: dict, n: int) -> dict:
+def run_one(label: str, entry: dict, n: int, library: bool = False) -> dict:
     """Builds one JD once into its run folder. Never raises: a failed build
     is a benchmark result, not a crash."""
     out_dir = _run_dir(label, entry["id"], n)
@@ -121,9 +121,15 @@ def run_one(label: str, entry: dict, n: int) -> dict:
     started = time.monotonic()
     result: dict = {"ok": False, "error": ""}
     try:
-        built = _engine_for(out_dir).build_tailored_resume(
-            jd_path=jd_copy, master_resume={}, job_key=job_key, interactive=False
-        )
+        engine = _engine_for(out_dir)
+        if library:
+            import library_build
+
+            built = library_build.build(engine, jd_copy, job_key=job_key)
+        else:
+            built = engine.build_tailored_resume(
+                jd_path=jd_copy, master_resume={}, job_key=job_key, interactive=False
+            )
         result["ok"] = bool(built)
     except Exception:  # pylint: disable=broad-except
         result["error"] = traceback.format_exc()
@@ -137,7 +143,9 @@ def run_one(label: str, entry: dict, n: int) -> dict:
     return result
 
 
-def run(label: str, runs: int = 3, only: list[str] | None = None) -> None:
+def run(
+    label: str, runs: int = 3, only: list[str] | None = None, library: bool = False
+) -> None:
     """Builds every benchmark JD `runs` times. Re-running skips any run
     folder that already has a result.json, so an interrupted batch resumes."""
     for entry in manifest():
@@ -149,7 +157,7 @@ def run(label: str, runs: int = 3, only: list[str] | None = None) -> None:
             ):
                 continue
             cli_art.console.rule(f"Benchmark {label}: {entry['id']} run {n}/{runs}")
-            res = run_one(label, entry, n)
+            res = run_one(label, entry, n, library)
             print(
                 f"[bench] {entry['id']} run{n}: {'ok' if res['ok'] else 'FAILED'} "
                 f"in {res['seconds']}s",

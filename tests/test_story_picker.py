@@ -52,6 +52,19 @@ class ChooseTest(unittest.TestCase):
         s[0].lines[0].hold = "waiting"
         self.assertEqual(self.choose(["a/1", "b/1"], s, role()), ["b1"])
 
+    def test_same_opening_verb_or_number_gives_way(self):
+        s = [
+            story("a", "Wrote the guide"),
+            story("b", "Wrote the plan", "Drafted the plan"),
+            story("c", "Raised replies to 62%"),
+            story("d", "Kept replies at 62%"),
+        ]
+        ranked = ["a/1", "b/1", "b/2", "c/1", "d/1"]
+        self.assertEqual(
+            self.choose(ranked, s, role(4)),
+            ["Wrote the guide", "Drafted the plan", "Raised replies to 62%"],
+        )
+
     def test_always_goes_first_and_needs_waits_for_its_story(self):
         s = [
             story("key", "k1", needs=["task"]),

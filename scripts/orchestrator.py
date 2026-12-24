@@ -11929,8 +11929,13 @@ def _record_build_outcome(
     return False
 
 
-def run_pipeline(jd_path=None, master_resume_path=None, output_filename=None):
+def run_pipeline(
+    jd_path=None, master_resume_path=None, output_filename=None, library=False
+):
     """Runs the tailor+render pipeline.
+
+    library=True builds from the approved story library (library_build.py)
+    instead of mining and rewriting the old bullet bank.
 
     jd_path=None means batch mode (every pending JD in jds/). Returns
     (completed_count, failed_count) rather than exiting, so callers other
@@ -11993,13 +11998,23 @@ def run_pipeline(jd_path=None, master_resume_path=None, output_filename=None):
             )
 
         try:
-            result = engine.build_tailored_resume(
-                jd_path=path,
-                master_resume=master_resume,
-                output_filename=output_filename if jd_path else None,
-                job_key=job_key,
-                interactive=jd_path is not None,
-            )
+            if library:
+                import library_build
+
+                result = library_build.build(
+                    engine,
+                    path,
+                    output_filename=output_filename if jd_path else None,
+                    job_key=job_key,
+                )
+            else:
+                result = engine.build_tailored_resume(
+                    jd_path=path,
+                    master_resume=master_resume,
+                    output_filename=output_filename if jd_path else None,
+                    job_key=job_key,
+                    interactive=jd_path is not None,
+                )
         except SustainedFailureError as e:
             # Caught ahead of the blanket handler on purpose. This exception
             # means "quota, not weather" -- retries and the model fallback are

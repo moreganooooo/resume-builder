@@ -176,13 +176,19 @@ def bootstrap_cmd():
 @click.argument("jd_file", type=click.Path(exists=True))
 @click.option("--master", default=None, help="Path to master resume JSON (optional)")
 @click.option("--output", default=None, help="Output JSON filename (optional)")
-def tailor(jd_file, master, output):
+@click.option(
+    "--library",
+    is_flag=True,
+    help="Build only from your approved lines (new; still being tested).",
+)
+def tailor(jd_file, master, output, library):
     """Tailor + render a resume for a single JD file."""
     cli_art.display_banner(f"Tailoring: {jd_file}")
     completed, failed = orchestrator.run_pipeline(
         jd_path=jd_file,
         master_resume_path=master,
         output_filename=output,
+        library=library,
     )
     if failed and not completed:
         raise SystemExit(1)
@@ -820,12 +826,13 @@ def bench_group():
 @click.option(
     "--jd", "only", multiple=True, help="Only this benchmark JD id (repeatable)"
 )
-def bench_run_cmd(label, runs, only):
+@click.option("--library", is_flag=True, help="Build from the approved story library.")
+def bench_run_cmd(label, runs, only, library):
     """Builds every benchmark JD RUNS times into runs/LABEL/, then scores
     them. Re-running the same LABEL resumes, skipping finished runs."""
     import benchmark
 
-    benchmark.run(label, runs=runs, only=list(only) or None)
+    benchmark.run(label, runs=runs, only=list(only) or None, library=library)
     _print_bench_summary(benchmark, label)
 
 

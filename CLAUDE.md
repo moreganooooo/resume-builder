@@ -61,7 +61,12 @@ Tailors a resume per job description using Gemini/Gemma, then renders it to PDF.
   one tells (`knowledge_base/story_library.yml`, `scripts/story_library.py`).
   `--held` lists lines waiting for the candidate's OK; run `--check` after
   editing the file. Never add a line without a hold unless the candidate has
-  approved its wording. Builds don't read it yet.
+  approved its wording.
+- `resume tailor <jd> --library` — builds from that library only
+  (`scripts/library_build.py`, `scripts/story_picker.py`): a model ranks the
+  lines and writes the tagline, Summary, Skills and Why; bullets, titles and
+  dates are never model-written. Opt-in until it wins a blind test, then the
+  bullet-bank path goes. `resume bench run <label> --library` benchmarks it.
 - `resume doctor` — environment/dependency/config health check + test
   suite, plain-English summary with a suggested fix per problem.
 - `resume activate` — cd into the project and activate `.venv/` in the

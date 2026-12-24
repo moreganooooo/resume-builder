@@ -131,6 +131,19 @@ def load(profile: str | None = None) -> list[Story]:
         raise LibraryError(f"{FILENAME} isn't valid YAML: {e}") from e
 
 
+def load_titles(profile: str | None = None) -> dict[str, list[str]]:
+    """{employer: approved job titles}. A role with one title never varies."""
+    try:
+        with open(path(profile), encoding="utf-8") as f:
+            raw = (yaml.safe_load(f) or {}).get("titles") or {}
+    except (OSError, yaml.YAMLError) as e:
+        raise LibraryError(f"can't read titles: {e}") from e
+    for employer, titles in raw.items():
+        if not isinstance(titles, list) or not all(isinstance(t, str) for t in titles):
+            raise LibraryError(f"titles: {employer} must be a list")
+    return dict(raw)
+
+
 def _numbers(text: str) -> set[str]:
     text = _WORD_RE.sub(lambda m: str(_WORDS.index(m.group(1).lower()) + 2), text)
     return {n.replace(",", "") for n in _NUMBER_RE.findall(text)}

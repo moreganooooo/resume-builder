@@ -1347,6 +1347,10 @@ HELP_SECTIONS = [
             ("resume run --pick", "interactively select which pending JD(s) to tailor"),
             ("resume tailor jds/x.txt", "same as `resume run jds/x.txt`"),
             (
+                "resume tailor jds/x.txt --library",
+                "build only from your approved lines (new; still being tested)",
+            ),
+            (
                 "resume package jds/x.txt",
                 "full application: resume + cover letter, after liveness and fit checks",
             ),
